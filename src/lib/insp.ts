@@ -75,8 +75,11 @@ export async function registerDevice(db: D1Database, userId: string, sessionId: 
   const platform = /iPhone|iPad|iPod/i.test(ua) ? "ios" : /Android/i.test(ua) ? "android" : "other";
   if (platform === "other" && !standalone) return; // a computer's browser is not "the app": only phones (or the installed app) count
   const name = /iPad/i.test(ua) ? "iPad" : /iPhone/i.test(ua) ? "iPhone" : /Android/i.test(ua) ? (ua.match(/;\s*([^;)]+?)\s+Build\//)?.[1] ?? "Android") : "Browser";
-  const old = await db.prepare("SELECT id FROM insp_devices WHERE token_hash = ? AND user_id = ?").bind(sessionId, userId).first<{ id: string }>();
-  if (old) await db.prepare("UPDATE insp_devices SET last_seen_at = ?, platform = ?, name = ?, revoked_at = NULL WHERE id = ?").bind(now(), platform, `${name}${standalone ? " · aplicație" : ""}`.slice(0, 60), old.id).run();
+  const old = await db.prepare("SELECT id, name FROM insp_devices WHERE token_hash = ? AND user_id = ?").bind(sessionId, userId).first<{ id: string; name: string | null }>();
+  // "· aplicație" sticks: on Android the installed app shares the browser's session, so a later start from Chrome must not turn an
+  // installed phone back into "in the browser"
+  const installed = standalone || /· aplicație/.test(old?.name ?? "");
+  if (old) await db.prepare("UPDATE insp_devices SET last_seen_at = ?, platform = ?, name = ?, revoked_at = NULL WHERE id = ?").bind(now(), platform, `${name}${installed ? " · aplicație" : ""}`.slice(0, 60), old.id).run();
   else await db.prepare("INSERT INTO insp_devices (id, user_id, name, platform, token_hash, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)")
     .bind(uuid(), userId, `${name}${standalone ? " · aplicație" : ""}`.slice(0, 60), platform, sessionId, now()).run();
 }

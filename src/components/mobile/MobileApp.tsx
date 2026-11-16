@@ -198,8 +198,9 @@ export function MobileApp() {
         try { list = ((JSON.parse(localStorage.getItem("insp-state") || "null")?.items ?? []) as InspRow[]).filter((i) => !isDone(i)).slice(0, 15); } catch {}
         for (const i of list) { if (!navigator.onLine) break; await fetchRef.current(i.id); }
       })(); }, 2500);
-      // the phone's "last seen" is recorded after the list, so it does not slow the start
-      if (!code) void fetch("/api/m/device", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ standalone }) }).catch(() => {});
+      // the phone's "last seen" (and whether it runs as the installed app) is recorded after the list, so it does not slow the start —
+      // also when the installed app started with its manifest token (?pair=…&auto=1) and was already signed in
+      void fetch("/api/m/device", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ standalone }) }).catch(() => {});
       if (openId) { history.replaceState(null, "", location.pathname); void openRef.current(openId); }
     })();
     if ("serviceWorker" in navigator && !location.pathname.startsWith("/m")) navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});

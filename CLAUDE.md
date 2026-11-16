@@ -562,7 +562,10 @@ Timișoara (`COMPANY` în `src/components/LegalPage.tsx`). UVALO e un produs sep
 - **Aplicația în cifre (admin)**: `appStats()` în `insp.ts` → Admin → Instrumente → Inspecții, secțiunea „Aplicația de telefon” (`#aplicatia`): au aplicația
   instalată (dispozitive `insp_devices` nerevocate, fără `test`, cu numele „· aplicație” = deschisă instalată) din cei cu telefon conectat, o folosesc azi / 7 / 30 de
   zile (`last_seen_at`, actualizat la fiecare pornire), au finalizat fișe în 30 de zile, iPhone / Android, notificări pornite (`insp_push`) + tabelul „Cine are
-  aplicația”; pe Panou cardul „Aplicația Inspecții” (instalată · o folosesc 7 zile) duce acolo.
+  aplicația”; pe Panou cardul „Aplicația Inspecții” (instalată · o folosesc 7 zile) duce acolo. **Corecții 16 nov 2026**: marcajul „· aplicație” e lipicios în
+  `registerDevice` (pe Android aplicația instalată împarte sesiunea cu Chrome; o deschidere ulterioară în browser îl ștergea → „în browser”), iar
+  `MobileApp` trimite `/api/m/device` la fiecare pornire, inclusiv când aplicația instalată pornește cu tokenul din manifest deja consumat (înainte,
+  cu `?pair=` în adresă, nu se mai trimitea → `last_seen_at` nu se actualiza din aplicația instalată).
 - **Anunțul de lansare** (Admin → Instrumente → Inspecții, `#lansare`; `src/lib/insp-launch.ts`, acțiunea `launch_mail` din `/api/admin/inspectii`,
   componenta `LaunchMail` generalizată cu `endpoint` / `img` / `all`): emailul „Inspecțiile au ajuns în UVALO” după canvasul „UVALO — Email lansare
   Inspecții” (https://claude.ai/artifact/6STAcouDrDCFwNTztJffDG): antet, titlu, salut cu `greetName`, bannerul `public/site/inspectii-banner.png`, buton =
