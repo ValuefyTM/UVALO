@@ -402,7 +402,7 @@ Timișoara (`COMPANY` în `src/components/LegalPage.tsx`). UVALO e un produs sep
 
 - `src/lib/merge.ts` (`/api/admin/users/merge`): contul care rămâne își păstrează emailul și preia de la celălalt numele,
   legitimația, județul, specializările, telefonul, poza (unde le are); firmele (rolul mai mare), sesiunile, evenimentele,
-  auditul, recomandările, Chrome, Colaborări, setările care numesc persoana. Totul într-un `db.batch` (tranzacție), apoi
+  auditul, recomandările, Chrome, Colaborări, colegii asociați (`peer_links`), setările care numesc persoana. Totul într-un `db.batch` (tranzacție), apoi
   contul vechi se șterge; copia lui rămâne în `audit_log` (`user.merge`). Un tabel nou cu `REFERENCES users` → adaugă-l aici.
 
 ## Ștergerea unui cont (Admin → Utilizatori → „Șterge contul”)
@@ -503,6 +503,37 @@ Timișoara (`COMPANY` în `src/components/LegalPage.tsx`). UVALO e un produs sep
   profil, zonă), titlul „PRIMA DESCHIDERE”, butonul „Salvează și continuă”; pe Acasă bannerul spune „Deschide Colaborările”, „N colegi îl folosesc deja”;
   pe telefon „Setează-ți profilul de Colaborări”. Nicăieri textul „Activează Colaborările”.
 - „În curând: Colaborări” (card pe Acasă, meniu) doar pentru evaluatori fără acces cât timp modul ≠ `on`; niciodată pentru nonevaluatori.
+- **Colegi asociați** (15 dec 2026; migrația 0047 `peer_links`, logica în `src/lib/peers.ts`, API `/api/inspectii/colegi` GET `?q=` / POST `{action}`,
+  pagina **Inspecții → Setări → „Colegi asociați”** = `/inspectii/colegi`, componenta `PeerLinks`): doi **evaluatori cu cont propriu** (legitimație
+  ANEVAR; super-adminii și ei) legați **între ei, fără birou și fără Colaborări**, ca fiecare să-l poată alege pe celălalt la „Cine face inspecția”.
+  Rândul = perechea sortată `a_id < b_id` (index unic parțial pe cele deschise), `by_id` = cine a invitat, stări `invited → active → ended`
+  (`declined` / `cancelled`), `a_auto` / `b_auto` = **acea parte primește inspecțiile celeilalte direct** (altfel ca solicitare de acceptat pe telefon,
+  ca la colaboratorii asociați; bifa „Primesc inspecțiile lui direct, fără solicitare” pe fiecare coleg, acțiunea `auto`, schimbă doar partea proprie).
+  Invitația după nume (ca în Tablou) / legitimație / email (`searchPeers`: conturi active cu legitimație, nelegate; emailul nu se întoarce niciodată
+  în răspuns) → `invite` + email „X vrea să fiți colegi asociați”; `accept` / `decline` (doar invitatul), `cancel` (cine a invitat), `end` (oricare;
+  inspecțiile deja date rămân). Pe `/inspectii` banda `.ixInvite` cu invitațiile primite (și pe pagina de conectare a telefonului) și bulina aurie
+  `.inSetBadge` pe „Setări”. În formular: `team()` adaugă colegii activi ca grup **`coleg`** („Colegii mei asociați”, albastru `.tp-coleg`, cu „o primește
+  direct” / „primește o solicitare” pe fiecare) doar pentru inspecțiile proprii (nu ale unui birou străin); butonul radio „office” își schimbă
+  eticheta după listă (`officeLabel`: „Cineva din birou” / „Un coleg asociat” / „Din birou sau un coleg asociat”). Clienții trimit în continuare
+  `assignee_kind = office`; serverul derivă din grupul persoanei (`kindOfPick` → **`assignee_kind = 'coleg'`** în DB, `asksFirst` → `assign_state =
+  pending` doar fără `auto`), la salvare și la `reassign` / „Șterge fișa”. Pe telefon inspecția poartă **numele celui care a pregătit-o** (`InspRow.peer`
+  din `peerOf`: `created_by ≠ eu` și kind `coleg` / `collab`), tag albastru `.mbItem.byFirm.peer` / `.mbHeroTags i.peer`, filtrul `.mbOwn` „De la colegi”
+  (sau „De la firme și colegi”); `firm`, `place` și `ro` nu se aplică la kind `coleg` / `collab` (`peerKind`). Fișa web: „Coleg asociat” la „Cine o face”.
+  `merge.ts`: unirea mută `a_id` / `b_id` / `by_id` / `ended_by` (perechea celor două conturi și dublurile deschise se șterg; perechea se re-sortează),
+  ștergerea contului șterge rândurile lui, închiderea contului încheie legăturile deschise. Evenimente `inspectii`/`peer_<acțiune>`, `peers_page`.
+- **Colaborări ↔ Inspecții** (15 dec 2026; migrația 0047 `collab_posts.inspection_id`): inspecțiile din Colaborări se fac cu aplicația. (1) **Din formular**
+  (`InspForm`, „Un coleg din Colaborări”, cu modulul `colaborari`): blocul `.inCollabPost` „Publică anunțul în Colaborări odată cu salvarea” (tip
+  inspecție / raport + inspecție, descrierea **fără adresa exactă și fără contact**, localitatea = UAT-ul, județul, tipul proprietății prin
+  `propForPost()` din `insp-shared.ts`, termen, buget / de stabilit) → `POST /api/inspectii {action: save, collab_post}` → după salvare `createPost(...,
+  inspection_id)` (`r.post = {id, notified} | {error}`; eroarea nu anulează inspecția, pagina inspecției o arată prin `?anunt=`). (2) **Din Colaborări**:
+  `/colaborari?compose=1&insp=<id>` (linkul „Publică anunțul →” din cardul **„Anunț în Colaborări”** al fișei web, `postOfInspection`) precompletează
+  `Composer` (`prefill`: descrierea din note, localitate, județ, tip; banda `.cbInspTie`, „Fără legătura cu inspecția” o desface); o inspecție are cel
+  mult un anunț activ / în lucru. (3) **„Alege pentru lucrare”** (`pickRequest(db, me, b, c)` → `inspectionForPost` în `insp.ts`): inspecția din spatele
+  anunțului primește colegul ales (**`assignee_kind = 'collab'`, `assign_state = NULL`**, fără solicitare — colegul a cerut lucrarea; jurnal „Alocată lui X
+  (ales în Colaborări)”), iar un anunț fără inspecție **creează una** din anunț (fișa UVALO după `PROP_FROM_POST`, adresa „localitate, jud.”, `prog`,
+  notele = titlul, termenul, bugetul, descrierea; autorul completează adresa și contactul pe web); răspunsul `pick` dă `inspection_id`, toast-ul duce
+  la fișă. „Postările mele” arată „Inspecția →”, „Detalii cerute” (ales) „Inspecția îți apare în aplicația de telefon”. Fișa web: cardul cu starea
+  anunțului (Activ · N cereri / În lucru · ales X). Pe telefon inspecția apare la coleg cu numele autorului (`peer`), ca la colegii asociați.
 
 ## Colaborări (`/colaborari`, modulul `colaborari`)
 

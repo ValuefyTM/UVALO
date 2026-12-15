@@ -51,7 +51,21 @@ export const PROP_TYPES = ["Apartament", "Casă", "Teren", "Spațiu comercial / 
 /** A movable good (car, van, machine): no rooms, its own photo groups. */
 export const isMovable = (propType: string | null | undefined) => /bun mobil|autovehicul|autoturism|autoutilitar|utilaj|motoscuter|vehicul/i.test(propType ?? "");
 export const CONTACT_ROLES = ["Proprietar", "Client", "Chiriaș", "Agent imobiliar", "Altă persoană"];
-export const ASSIGN_LABEL = { me: "Eu", office: "Cineva din birou", collab: "Un coleg din Colaborări" } as const;
+/** Who does it. `coleg` = a colleague linked in Inspecții → Colegi asociați (chosen in the same list as the office's people; stored apart). */
+export const ASSIGN_LABEL = { me: "Eu", office: "Cineva din birou", coleg: "Un coleg asociat", collab: "Un coleg din Colaborări" } as const;
+
+/** The inspection's property type → the Colaborări `prop` of a post published from it (browser and server). */
+export const propForPost = (propType: string | null | undefined) => {
+  const p = propType ?? "";
+  if (/apartament/i.test(p)) return "Apartament";
+  if (/cas[ăa]|vil[ăa]/i.test(p)) return "Casă";
+  if (/teren/i.test(p)) return "Teren";
+  if (/birou/i.test(p)) return "Birouri";
+  if (/industrial|hal[ăa]/i.test(p)) return "Industrial";
+  if (/comercial|spa[țt]iu/i.test(p)) return "Comercial";
+  if (/mobil|autovehicul|utilaj/i.test(p)) return "Bunuri mobile";
+  return "";
+};
 export type AssignKind = keyof typeof ASSIGN_LABEL;
 
 /** Inspection list row (the list, map and calendar views). */
@@ -59,6 +73,8 @@ export type InspRow = {
   id: string; code: string; status: Status; address: string; prop_type: string | null; cad_nr: string | null; lat: number | null; lng: number | null;
   contact_name: string | null; scheduled_at: string | null; duration_min: number; created_by: string; owner_name: string; assignee_id: string | null;
   org_id?: string | null; assign_state?: string | null; org_name?: string | null; place?: "home" | "collab"; firm?: string | null; ro?: number; owner_av?: number; assignee_av?: number; assignee_name: string | null; assignee_kind: AssignKind; finished_at: string | null; photos: number; test: number; redo_note?: string | null;
+  /** phone: the name of the colleague who prepared it, when it came from an associated colleague or from a Colaborări post (not from a firm) */
+  peer?: string | null;
   redo_prev_at?: string | null; redo_keep_sig?: number; signed_name?: string | null; signed_at?: string | null;
   /** the sheet as a record of the property: number and date given when it starts being filled in; rev = +1 at each deletion */
   sheet_no?: string | null; sheet_at?: string | null; sheet_rev?: number;

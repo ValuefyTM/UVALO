@@ -82,6 +82,17 @@ export async function mergeUsers(db: D1Database, by: User, keepId: string, fromI
     move("UPDATE office_links SET created_by = ? WHERE created_by = ?"),
     move("UPDATE office_links SET decided_by = ? WHERE decided_by = ?"),
     move("UPDATE office_links SET ended_by = ? WHERE ended_by = ?"),
+    // colegi asociați (peer_links): a link between the two accounts goes; an open link of the old account with someone the kept
+    // account is already linked with goes; the rest move (the pair stays sorted a_id < b_id, as the unique index expects)
+    db.prepare("DELETE FROM peer_links WHERE (a_id = ?1 AND b_id = ?2) OR (a_id = ?2 AND b_id = ?1)").bind(fromId, keepId),
+    db.prepare(`DELETE FROM peer_links WHERE id IN (SELECT o.id FROM peer_links o WHERE (o.a_id = ?1 OR o.b_id = ?1) AND o.status IN ('invited', 'active')
+      AND EXISTS (SELECT 1 FROM peer_links k WHERE (k.a_id = ?2 OR k.b_id = ?2) AND k.status IN ('invited', 'active')
+        AND (CASE WHEN o.a_id = ?1 THEN o.b_id ELSE o.a_id END) = (CASE WHEN k.a_id = ?2 THEN k.b_id ELSE k.a_id END)))`).bind(fromId, keepId),
+    move("UPDATE peer_links SET a_id = ? WHERE a_id = ?"),
+    move("UPDATE peer_links SET b_id = ? WHERE b_id = ?"),
+    db.prepare("UPDATE peer_links SET a_id = b_id, b_id = a_id WHERE a_id > b_id"),
+    move("UPDATE peer_links SET by_id = ? WHERE by_id = ?"),
+    move("UPDATE peer_links SET ended_by = ? WHERE ended_by = ?"),
     db.prepare("DELETE FROM email_changes WHERE user_id = ?").bind(fromId),
     // Colaborări: one profile (the kept one, if it has one); a request twice on the same post keeps the kept account's
     move("UPDATE OR IGNORE collab_profiles SET user_id = ? WHERE user_id = ?"),
@@ -155,6 +166,8 @@ export async function deleteUser(db: D1Database, by: User, id: string) {
     one("DELETE FROM insp_sheets WHERE inspection_id IN (SELECT id FROM inspections WHERE created_by = ?)"),
     one("UPDATE insp_sheets SET assignee_id = NULL WHERE assignee_id = ?"),
     one("UPDATE insp_sheets SET deleted_by = NULL WHERE deleted_by = ?"),
+    // Colaborări posts tied to the person's inspections lose the tie first (FK)
+    one("UPDATE collab_posts SET inspection_id = NULL WHERE inspection_id IN (SELECT id FROM inspections WHERE created_by = ?)"),
     one("DELETE FROM inspections WHERE created_by = ?"),
     one("UPDATE inspections SET assignee_id = NULL WHERE assignee_id = ?"),
     one("DELETE FROM insp_templates WHERE created_by = ?"),
@@ -172,6 +185,8 @@ export async function deleteUser(db: D1Database, by: User, id: string) {
     one("UPDATE office_links SET created_by = NULL WHERE created_by = ?"),
     one("UPDATE office_links SET decided_by = NULL WHERE decided_by = ?"),
     one("UPDATE office_links SET ended_by = NULL WHERE ended_by = ?"),
+    db.prepare("DELETE FROM peer_links WHERE a_id = ?1 OR b_id = ?1").bind(id),
+    one("UPDATE peer_links SET ended_by = NULL WHERE ended_by = ?"),
     one("DELETE FROM referrals WHERE by_user = ?"),
     one("UPDATE account_requests SET user_id = NULL WHERE user_id = ?"),
     one("UPDATE account_requests SET decided_by = NULL WHERE decided_by = ?"),
@@ -233,6 +248,8 @@ export async function closeAccount(db: D1Database, u: User, reason: string, note
     db.prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").bind(t, u.id),
     db.prepare("UPDATE collab_profiles SET available = 0 WHERE user_id = ?").bind(u.id),
     db.prepare("UPDATE collab_posts SET status = 'archived' WHERE user_id = ? AND status = 'active'").bind(u.id),
+    // colegi asociați: the open links end (the colleagues no longer see the person at "Cine o face")
+    db.prepare("UPDATE peer_links SET status = CASE WHEN status = 'active' THEN 'ended' ELSE 'cancelled' END, ended_by = ?1, ended_at = ?2 WHERE (a_id = ?1 OR b_id = ?1) AND status IN ('invited', 'active')").bind(u.id, t),
   ]);
   await audit(db, u.id, "user.close", "user", u.id, text ?? undefined);
   return { ok: true };
