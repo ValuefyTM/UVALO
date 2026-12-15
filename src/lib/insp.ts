@@ -96,11 +96,14 @@ async function relations(db: D1Database, userId: string) {
   return { member, active, ended };
 }
 type Rel = Awaited<ReturnType<typeof relations>>;
+/** Given by an associated colleague or through a Colaborări post: a relation between two people, not with the preparer's firm. */
+const peerKind = (r: { assignee_kind?: unknown }) => r.assignee_kind === "coleg" || r.assignee_kind === "collab";
 /** Done (or created) for a firm whose link with this person ended, and who is not its member: only reading is left. */
-const lockedFor = (rel: Rel, _userId: string, r: { org_id?: unknown }) =>
-  !!r.org_id && !rel.member.has(String(r.org_id)) && !rel.active.has(String(r.org_id)) && rel.ended.has(String(r.org_id));
+const lockedFor = (rel: Rel, _userId: string, r: { org_id?: unknown; assignee_kind?: unknown }) =>
+  !peerKind(r) && !!r.org_id && !rel.member.has(String(r.org_id)) && !rel.active.has(String(r.org_id)) && rel.ended.has(String(r.org_id));
 /** Phone: where an inspection shows. Inspections from a firm this person is a colaborator of → the Colaborări tab; the rest → Acasă. */
-const placeOf = (rel: Rel, r: { org_id?: unknown }) => (r.org_id && rel.active.get(String(r.org_id)) === "colaborator" && !rel.member.has(String(r.org_id)) ? "collab" : "home");
+const placeOf = (rel: Rel, r: { org_id?: unknown; assignee_kind?: unknown }) =>
+  (!peerKind(r) && r.org_id && rel.active.get(String(r.org_id)) === "colaborator" && !rel.member.has(String(r.org_id)) ? "collab" : "home");
 
 /**
  * The phone's list: what this person has to do (assigned to them), plus what they finished lately. Each row says where it goes
@@ -116,10 +119,14 @@ export async function myAssigned(db: D1Database, userId: string) {
   ]);
   return results.map((r) => {
     const ro = lockedFor(rel, userId, r);
-    const foreign = !!r.org_id && !rel.member.has(String(r.org_id));
-    return { ...r, place: placeOf(rel, r), firm: foreign ? r.org_name ?? null : null, ro: ro ? 1 : 0 };
+    // from a firm I am not a member of (asocieri); a colleague's inspection carries the colleague's name instead (`peer`)
+    const foreign = !!r.org_id && !rel.member.has(String(r.org_id)) && !peerKind(r);
+    return { ...r, place: placeOf(rel, r), firm: foreign ? r.org_name ?? null : null, peer: peerOf(r, userId), ro: ro ? 1 : 0 };
   }).filter((r) => !r.ro || r.status === "gata" || r.status === "pred");
 }
+/** Phone: an inspection given by an associated colleague or through a Colaborări post is labelled with the colleague's name. */
+const peerOf = (r: { created_by: string; owner_name?: string | null; assignee_kind?: string | null }, userId: string) =>
+  r.created_by !== userId && (r.assignee_kind === "coleg" || r.assignee_kind === "collab") ? r.owner_name ?? null : null;
 
 /** Offices this person may create inspections for from the phone: linked as angajat, and the office allows it. */
 export async function phoneFirms(db: D1Database, userId: string) {
@@ -301,9 +308,10 @@ export async function getInspection(db: D1Database, c: Ctx, id: string): Promise
   const r = await inspRow(db, "i.id = ?", id);
   if (!r || !(canPrepare(c, r) || r.assignee_id === c.user.id)) return null;
   const x = await fullInsp(db, r, id);
-  if (c.super) return x;
+  const peer = peerOf(r as { created_by: string; owner_name?: string | null; assignee_kind?: string | null }, c.user.id);
+  if (c.super) return { ...x, peer };
   const rel = await relations(db, c.user.id);
-  return { ...x, ro: lockedFor(rel, c.user.id, r) ? 1 : 0, firm: r.org_id && !rel.member.has(String(r.org_id)) ? ((await db.prepare("SELECT name FROM orgs WHERE id = ?").bind(r.org_id).first<{ name: string }>())?.name ?? null) : null };
+  return { ...x, peer, ro: lockedFor(rel, c.user.id, r) ? 1 : 0, firm: r.org_id && !rel.member.has(String(r.org_id)) && !peerKind(r) ? ((await db.prepare("SELECT name FROM orgs WHERE id = ?").bind(r.org_id).first<{ name: string }>())?.name ?? null) : null };
 }
 
 /** The inspection behind a public share link (/fisa/<token>), without any account. */
@@ -381,7 +389,7 @@ async function notifyLog(db: D1Database, id: string, userId: string | null, text
     let m: RegExpMatchArray | null;
     if (/^Creată/.test(text)) { title = mine ? "Inspecție nouă alocată" : "Inspecție creată"; if (note) lines.push(note); lines.push(from.slice(3)); }
     else if (/^Solicitare de inspecție/.test(text)) { title = mine ? "Solicitare de inspecție" : "Solicitare trimisă"; if (mine && note) lines.push(note); lines.push(mine ? from.slice(3) : text); }
-    else if (/^Realocată/.test(text)) { title = mine ? "Inspecție nouă alocată" : "Inspecție realocată"; if (mine && note) lines.push(note); lines.push(mine ? from.slice(3) : text); }
+    else if (/^(Realocată|Alocată)/.test(text)) { title = mine ? "Inspecție nouă alocată" : "Inspecție realocată"; if (mine && note) lines.push(note); lines.push(mine ? from.slice(3) : text); }
     else if ((m = text.match(/^Retrimisă pe telefon pentru completare: ([\s\S]*)/))) { title = "Inspecție întoarsă în lucru"; lines.push(m[1].replace(/ \((semnătura salvată rămâne|se semnează din nou)\)$/, "")); }
     else if ((m = text.match(/^Fișa.* a fost ștearsă(?: \(cu fotografiile\))?(?:: ([\s\S]*))?$/))) { title = "Fișă de inspecție ștearsă"; if (m[1]) lines.push(m[1]); if (r.who) lines.push(`de ${r.who}`); }
     else if ((m = text.match(/^Inspecția a fost ștearsă(?:: ([\s\S]*))?/))) { title = "Inspecție ștearsă"; if (m[1]) lines.push(m[1]); if (r.who) lines.push(`de ${r.who}`); }
@@ -430,34 +438,46 @@ async function numberSheet(db: D1Database, r: Record<string, unknown>, at: strin
   }
 }
 
-export type TeamGroup = "membru" | "angajat" | "colaborator";
-export type TeamMember = { id: string; name: string; group: TeamGroup; legit: string | null; av: boolean; busy: { id: string; at: string; min: number }[] };
+export type TeamGroup = "membru" | "angajat" | "colaborator" | "coleg";
+export type TeamMember = { id: string; name: string; group: TeamGroup; legit: string | null; av: boolean; busy: { id: string; at: string; min: number }[];
+  /** coleg: receives my inspections directly (their choice); otherwise as a request to accept */
+  auto?: boolean };
 
 /**
  * Who can do an inspection for the current firm ("Cine o face" → din birou): its members with an ANEVAR card (in an office;
- * elsewhere every colleague, as before) and the valuers linked to the office (angajați, colaboratori). Operationals do none.
+ * elsewhere every colleague, as before), the valuers linked to the office (angajați, colaboratori) and — for the person's own
+ * inspections — the colleagues linked in Inspecții → Colegi asociați (`coleg`). Operationals do none.
  * `busy` = their scheduled, unfinished inspections from yesterday on (any firm; only the time, no details) for the availability.
  */
 export async function team(db: D1Database, c: Ctx, orgId?: string | null): Promise<TeamMember[]> {
   // the firm whose people are listed: the current one, or (an associated administrator) the office the inspection belongs to
-  const org = orgId && orgId !== c.org?.id ? await db.prepare("SELECT id, office_at FROM orgs WHERE id = ?").bind(orgId).first<{ id: string; office_at: string | null }>() : c.org;
-  if (!org) return [];
-  const office = !!org.office_at;
-  const { results } = await db.prepare(`SELECT u.id, COALESCE(NULLIF(u.name, ''), u.email) AS name, u.anevar_no AS legit, u.avatar IS NOT NULL AS av, 'membru' AS grp FROM memberships m JOIN users u ON u.id = m.user_id
+  const own = !orgId || orgId === c.org?.id;
+  const org = !own ? await db.prepare("SELECT id, office_at FROM orgs WHERE id = ?").bind(orgId).first<{ id: string; office_at: string | null }>() : c.org;
+  const office = !!org?.office_at;
+  const [{ results }, peers] = await Promise.all([
+    org ? db.prepare(`SELECT u.id, COALESCE(NULLIF(u.name, ''), u.email) AS name, u.anevar_no AS legit, u.avatar IS NOT NULL AS av, 'membru' AS grp FROM memberships m JOIN users u ON u.id = m.user_id
       WHERE m.org_id = ?1 AND m.status = 'active' AND u.status NOT IN ('disabled', 'closed') AND u.id <> ?2 ${office ? "AND COALESCE(u.anevar_no, '') <> ''" : ""}
     UNION ALL SELECT u.id, COALESCE(NULLIF(u.name, ''), u.email), u.anevar_no, u.avatar IS NOT NULL, l.kind FROM office_links l JOIN users u ON u.id = l.user_id
       WHERE l.org_id = ?1 AND l.status = 'active' AND u.status NOT IN ('disabled', 'closed') AND u.id <> ?2 AND ?3 = 1`)
-    .bind(org.id, c.user.id, office ? 1 : 0).all<{ id: string; name: string; legit: string | null; av: number; grp: TeamGroup }>();
+      .bind(org.id, c.user.id, office ? 1 : 0).all<{ id: string; name: string; legit: string | null; av: number; grp: TeamGroup }>() : { results: [] as { id: string; name: string; legit: string | null; av: number; grp: TeamGroup }[] },
+    // my associated colleagues: only for my own inspections (not when preparing for an office I administer)
+    own ? import("./peers").then((m) => m.activePeers(db, c.user.id)) : Promise.resolve([]),
+  ]);
   const seen = new Set<string>();
-  const people = results.filter((r) => !seen.has(r.id) && seen.add(r.id)).sort((a, b) => a.name.localeCompare(b.name, "ro"));
+  const people = [...results.map((r) => ({ ...r, auto: undefined as boolean | undefined })), ...peers.map((p) => ({ id: p.id, name: p.name, legit: p.legit, av: p.av ? 1 : 0, grp: "coleg" as TeamGroup, auto: p.auto }))]
+    .filter((r) => !seen.has(r.id) && seen.add(r.id)).sort((a, b) => a.name.localeCompare(b.name, "ro"));
   if (!people.length) return [];
   const from = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
   const { results: busy } = await db.prepare(`SELECT id, assignee_id, scheduled_at, duration_min FROM inspections WHERE deleted_at IS NULL AND status IN ('plan', 'lucru')
     AND scheduled_at >= ? AND assignee_id IN (${people.map(() => "?").join(", ")}) ORDER BY scheduled_at LIMIT 3000`)
     .bind(from, ...people.map((p) => p.id)).all<{ id: string; assignee_id: string; scheduled_at: string; duration_min: number | null }>();
-  return people.map((p) => ({ id: p.id, name: p.name, group: p.grp, legit: p.legit, av: !!p.av,
+  return people.map((p) => ({ id: p.id, name: p.name, group: p.grp, legit: p.legit, av: !!p.av, ...(p.grp === "coleg" ? { auto: !!p.auto } : {}),
     busy: busy.filter((b) => b.assignee_id === p.id).map((b) => ({ id: b.id, at: b.scheduled_at, min: b.duration_min ?? 60 })) }));
 }
+/** A request to accept first: colaboratori asociați (of an office) and associated colleagues who did not choose "direct". */
+const asksFirst = (who: TeamMember) => who.group === "colaborator" || (who.group === "coleg" && !who.auto);
+/** The kind stored on the inspection for someone picked from the team list. */
+const kindOfPick = (who: TeamMember): AssignKind => (who.group === "coleg" ? "coleg" : "office");
 
 export type Radar = "yes" | "no" | "collab";
 const radarOf = (v: unknown): Radar | null => (v === "yes" || v === "no" || v === "collab" ? v : null);
@@ -470,7 +490,8 @@ function readInput(b: Record<string, unknown>) {
     lat: num(b.lat), lng: num(b.lng), prop_type: s(b.prop_type, 60) || null, area_util: num(b.area_util), area_land: num(b.area_land), rooms,
     contact_name: s(b.contact_name, 120) || null, contact_phone: s(b.contact_phone, 40) || null, contact_role: s(b.contact_role, 60) || null,
     scheduled_at: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(when) ? when : null, duration_min: Math.max(15, Math.min(480, Math.round(num(b.duration_min) ?? 60))),
-    assignee_kind: (["me", "office", "collab"].includes(String(b.assignee_kind)) ? b.assignee_kind : "me") as AssignKind, assignee_id: s(b.assignee_id, 64) || null,
+    // "coleg" is chosen in the same list as the office's people (sent as office; stored by the person's group)
+    assignee_kind: (["me", "office", "coleg", "collab"].includes(String(b.assignee_kind)) ? (b.assignee_kind === "coleg" ? "office" : b.assignee_kind) : "me") as AssignKind, assignee_id: s(b.assignee_id, 64) || null,
     template_id: s(b.template_id, 80), notes: t(b.notes, 2000) || null, radar: radarOf(b.radar),
   };
 }
@@ -479,22 +500,24 @@ export async function saveInspection(db: D1Database, c: Ctx, b: Record<string, u
   const v = readInput(b);
   if (v.address.length < 5) return { error: "Scrie adresa bunului." };
   const id = s(b.id, 64);
-  const old = id ? await db.prepare("SELECT id, created_by, org_id, status, assignee_id, assign_state FROM inspections WHERE id = ? AND deleted_at IS NULL").bind(id)
-    .first<{ id: string; created_by: string; org_id: string | null; status: Status; assignee_id: string | null; assign_state: string | null }>() : null;
+  const old = id ? await db.prepare("SELECT id, created_by, org_id, status, assignee_id, assignee_kind, assign_state FROM inspections WHERE id = ? AND deleted_at IS NULL").bind(id)
+    .first<{ id: string; created_by: string; org_id: string | null; status: Status; assignee_id: string | null; assignee_kind: AssignKind; assign_state: string | null }>() : null;
   if (id && (!old || !canPrepare(c, old))) return { error: "Inspecția nu există." };
   if (old && !c.super && lockedFor(await relations(db, c.user.id), c.user.id, old)) return { error: "Asocierea cu firma s-a încheiat: inspecția se poate doar citi." };
   if (old && (old.status === "gata" || old.status === "pred")) return { error: "Inspecția e finalizată și nu se mai modifică." };
   // who does it: me, a colleague of the firm, or (Colaborări) nobody yet
   let assignee: string | null = c.user.id;
   if (v.assignee_kind === "me" && isOps(c)) return { error: "Rolul operațional nu face inspecții: alege cine din birou o face." };
-  // a colaborator asociat gets a request first (accepts or declines); the office's evaluators and angajații get it directly
-  let ask: { name: string } | null = null;
+  // a colaborator asociat (and an associated colleague without "direct") gets a request first (accepts or declines); the office's
+  // evaluators and angajații get it directly
+  let ask: { name: string; what: string } | null = null;
   if (v.assignee_kind === "office") {
     const who = v.assignee_id ? (await team(db, c, old?.org_id)).find((x) => x.id === v.assignee_id) : undefined;
-    if (!who) return { error: "Alege cine din birou face inspecția." };
+    if (!who) return { error: "Alege cine face inspecția: cineva din birou sau un coleg asociat." };
     assignee = v.assignee_id;
-    if (who.group === "colaborator") ask = { name: who.name };
-  } else if (v.assignee_kind === "collab") assignee = null;
+    v.assignee_kind = kindOfPick(who);
+    if (asksFirst(who)) ask = { name: who.name, what: who.group === "coleg" ? "coleg asociat" : "colaborator" };
+  } else if (v.assignee_kind === "collab") assignee = old?.assignee_kind === "collab" ? old.assignee_id : null; // chosen through the post, if already
   // the template, as a snapshot of the version used
   const tpl = (await usableTemplates(db, c)).find((x) => x.id === v.template_id);
   if (!tpl) return { error: "Alege fișa de inspecție." };
@@ -512,7 +535,8 @@ export async function saveInspection(db: D1Database, c: Ctx, b: Record<string, u
     const same = old.assignee_id === assignee && old.assign_state !== "declined";
     const st = same ? old.assign_state : ask ? "pending" : null;
     await db.prepare("UPDATE inspections SET assign_state = ? WHERE id = ?").bind(st, id).run();
-    if (!same && ask) await logIt(db, id, c.user.id, `Solicitare de inspecție trimisă lui ${ask.name} (colaborator)`);
+    if (!same && ask) await logIt(db, id, c.user.id, `Solicitare de inspecție trimisă lui ${ask.name} (${ask.what})`);
+    else if (!same && assignee && assignee !== c.user.id) await logIt(db, id, c.user.id, `Realocată lui ${(await db.prepare("SELECT COALESCE(NULLIF(name, ''), email) AS n FROM users WHERE id = ?").bind(assignee).first<{ n: string }>())?.n ?? "coleg"}`);
     if (v.radar) await db.prepare("UPDATE inspections SET radar = ? WHERE id = ?").bind(v.radar, id).run();
     return { ok: true, id };
   }
@@ -523,7 +547,7 @@ export async function saveInspection(db: D1Database, c: Ctx, b: Record<string, u
   if (ask) await db.prepare("UPDATE inspections SET assign_state = 'pending' WHERE id = ?").bind(nid).run();
   if (v.radar) await db.prepare("UPDATE inspections SET radar = ? WHERE id = ?").bind(v.radar, nid).run();
   await logIt(db, nid, c.user.id, `Creată ${b.from_phone ? "pe telefon" : "pe web"}${b.from_doc ? " din documentele încărcate" : ""}`);
-  if (ask) await logIt(db, nid, c.user.id, `Solicitare de inspecție trimisă lui ${ask.name} (colaborator)`);
+  if (ask) await logIt(db, nid, c.user.id, `Solicitare de inspecție trimisă lui ${ask.name} (${ask.what})`);
   if (v.scheduled_at) await logIt(db, nid, c.user.id, `Programată pentru ${v.scheduled_at.replace("T", " ")}`);
   return { ok: true, id: nid };
 }
@@ -606,19 +630,19 @@ export async function inspAction(db: D1Database, c: Ctx, b: Record<string, unkno
   if (action === "reassign") {
     if (!canPrepare(c, r)) return { error: "Doar cine a pregătit inspecția o poate realoca." };
     if (r.status === "gata" || r.status === "pred") return { error: "Inspecția e finalizată și nu se mai realocă." };
-    let to = c.user.id, name = c.user.name?.trim() || c.user.email, ask = false;
-    const kind = b.assignee_kind === "me" ? "me" : "office";
+    let to = c.user.id, name = c.user.name?.trim() || c.user.email, ask = false, what = "colaborator";
+    let kind: AssignKind = b.assignee_kind === "me" ? "me" : "office";
     if (kind === "me") { if (isOps(c)) return { error: "Rolul operațional nu face inspecții." }; }
     else {
       const who = (await team(db, c, r.org_id ? String(r.org_id) : null)).find((x) => x.id === s(b.assignee_id, 64));
-      if (!who) return { error: "Alege cine din birou face inspecția." };
-      to = who.id; name = who.name; ask = who.group === "colaborator";
+      if (!who) return { error: "Alege cine face inspecția: cineva din birou sau un coleg asociat." };
+      to = who.id; name = who.name; ask = asksFirst(who); kind = kindOfPick(who); what = who.group === "coleg" ? "coleg asociat" : "colaborator";
     }
     if (to === r.assignee_id && r.assign_state !== "declined") return b.again ? { ok: true, id } : { error: `Inspecția e deja la ${name}.` };
     const prev = r.assignee_id ? String(r.assignee_id) : null;
     await db.prepare("UPDATE inspections SET assignee_id = ?, assignee_kind = ?, assign_state = ?, updated_at = ? WHERE id = ?")
       .bind(to, kind, ask ? "pending" : null, now(), id).run();
-    await logIt(db, id, c.user.id, ask ? `Solicitare de inspecție trimisă lui ${name} (colaborator)` : `Realocată lui ${name}`);
+    await logIt(db, id, c.user.id, ask ? `Solicitare de inspecție trimisă lui ${name} (${what})` : `Realocată lui ${name}`);
     // the one who had it: told it is no longer theirs (it leaves their phone at the next refresh)
     if (prev && prev !== to && prev !== c.user.id) {
       const p = notifyUser(db, prev, { title: "Inspecție realocată", body: `${[r.prop_type, r.address].filter(Boolean).join(" · ")}\nA fost dată altcuiva`, url: "/", tag: `insp-${id}` }).catch(() => {});
@@ -755,6 +779,62 @@ export async function inspAction(db: D1Database, c: Ctx, b: Record<string, unkno
     return { ok: true, id };
   }
   return { error: "Acțiune necunoscută." };
+}
+
+/* ---------- Colaborări ↔ Inspecții ---------- */
+
+/** Colaborări `prop` → the inspection's property type (the UVALO sheets' types). */
+const PROP_FROM_POST: Record<string, string> = {
+  Apartament: "Apartament", Casă: "Casă", Teren: "Teren", Comercial: "Spațiu comercial / Hală", Birouri: "Spațiu comercial / Hală", Industrial: "Spațiu comercial / Hală",
+  "Bunuri mobile": "Bun mobil (autovehicul, utilaj)",
+};
+// the reverse mapping (`propForPost`) lives in insp-shared.ts: the inspection form uses it in the browser too
+
+export type PostForInsp = { id: string; user_id: string; kind: string; title: string; note: string; city: string; county: string; lat: number | null; lng: number | null; prop: string | null;
+  due: string | null; budget: number | null; inspection_id?: string | null };
+
+/**
+ * The author of a Colaborări post chose a colleague: the inspection behind the post (published from the inspection form) is given
+ * to them; a post without one gets an inspection created now, from the post (the author completes the address and the contact on
+ * the web). The colleague asked for the work, so there is no request to accept: it goes straight to their phone. Returns the
+ * inspection's id, or null when the author has no Inspecții module (or no sheet to use).
+ */
+export async function inspectionForPost(db: D1Database, c: Ctx, post: PostForInsp, chosenId: string): Promise<string | null> {
+  if (!c.modules.includes("inspectii") || post.user_id !== c.user.id) return null;
+  const chosen = await db.prepare("SELECT COALESCE(NULLIF(name, ''), email) AS n FROM users WHERE id = ?").bind(chosenId).first<{ n: string }>();
+  const name = chosen?.n ?? "colegul ales";
+  if (post.inspection_id) {
+    const r = await db.prepare("SELECT id, status FROM inspections WHERE id = ? AND deleted_at IS NULL").bind(post.inspection_id).first<{ id: string; status: Status }>();
+    if (r) {
+      if (r.status === "gata" || r.status === "pred") return r.id;
+      await db.prepare("UPDATE inspections SET assignee_id = ?, assignee_kind = 'collab', assign_state = NULL, updated_at = ? WHERE id = ?").bind(chosenId, now(), r.id).run();
+      await logIt(db, r.id, c.user.id, `Alocată lui ${name} (ales în Colaborări)`);
+      return r.id;
+    }
+  }
+  const tpls = await usableTemplates(db, c);
+  const prop = post.prop ? PROP_FROM_POST[post.prop] ?? null : null;
+  const tpl = tpls.find((x) => prop && x.prop_type === prop) ?? tpls.find((x) => !x.prop_type) ?? tpls[0];
+  if (!tpl) return null;
+  const snap = tpl.published ?? tpl.draft;
+  const fmtDue = (d: string) => d.split("-").reverse().join(".");
+  const notes = [`Din anunțul Colaborări „${post.title}”${post.kind === "raport" ? " (raport + inspecție)" : ""}.`, post.due ? `Termen: ${fmtDue(post.due)}.` : "",
+    post.budget ? `Buget: ${post.budget} lei.` : "", post.note].filter(Boolean).join("\n").slice(0, 2000);
+  const nid = uuid();
+  await db.prepare(`INSERT INTO inspections (id, code, created_by, org_id, address, uat, county, lat, lng, prop_type, rooms, template_id, template_name, template_version, template,
+      duration_min, assignee_id, assignee_kind, notes, status, test) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, 60, ?, 'collab', ?, 'prog', 0)`)
+    .bind(nid, await nextCode(db), c.user.id, c.org?.id ?? null, `${post.city}, jud. ${post.county}`.slice(0, 200), post.city.slice(0, 80), post.county.slice(0, 40), post.lat, post.lng,
+      prop ?? tpl.prop_type, tpl.id, tpl.name, tpl.version, JSON.stringify(snap), chosenId, notes).run();
+  await db.prepare("UPDATE collab_posts SET inspection_id = ? WHERE id = ?").bind(nid, post.id).run();
+  await logIt(db, nid, c.user.id, `Creată din anunțul Colaborări „${post.title}” și alocată lui ${name}`);
+  return nid;
+}
+
+/** The Colaborări post behind an inspection (for the web page): its state and how many colleagues asked for details. */
+export async function postOfInspection(db: D1Database, inspectionId: string) {
+  return db.prepare(`SELECT p.id, p.status, p.title, p.chosen_id, p.created_at, (SELECT COUNT(*) FROM collab_requests r WHERE r.post_id = p.id AND r.status <> 'retras') AS n
+    FROM collab_posts p WHERE p.inspection_id = ? AND p.status <> 'deleted' ORDER BY p.created_at DESC LIMIT 1`).bind(inspectionId)
+    .first<{ id: string; status: string; title: string; chosen_id: string | null; created_at: string; n: number }>();
 }
 
 /* ---------- files (R2): documents and photos of an inspection ---------- */

@@ -665,8 +665,11 @@ function Home({ me, items, queueN, onQueue, pos, unread, scope, setScope, st, se
   const todayL = items.filter((i) => whenOf(i)?.startsWith(today));
   const weekL = items.filter((i) => { const w = whenOf(i)?.slice(0, 10); return !!w && w >= today && w <= wkEnd; });
   // the cards choose the time (Toate / Azi / Săptămâna asta / De programat), the list below the status
-  const firmN = items.filter((i) => i.firm).length;
-  const byOwn = (l: InspRow[]) => (own === "mine" ? l.filter((i) => !i.firm) : own === "firms" ? l.filter((i) => i.firm) : l);
+  // from others: a firm I am linked with, or an associated colleague / a Colaborări post (the preparer's name on the card)
+  const fromOther = (i: InspRow) => !!(i.firm || i.peer);
+  const firmN = items.filter(fromOther).length;
+  const fromLabel = items.some((i) => i.firm) ? (items.some((i) => !i.firm && i.peer) ? "De la firme și colegi" : "De la firme") : "De la colegi";
+  const byOwn = (l: InspRow[]) => (own === "mine" ? l.filter((i) => !fromOther(i)) : own === "firms" ? l.filter(fromOther) : l);
   const scoped = byOwn(scope === "today" ? todayL : scope === "week" ? weekL : scope === "unsched" ? unsched : items);
   const list = st === "all" ? scoped : scoped.filter((i) => mstat(i) === st);
   const count = (k: MStat) => scoped.filter((i) => mstat(i) === k).length;
@@ -740,7 +743,7 @@ function Home({ me, items, queueN, onQueue, pos, unread, scope, setScope, st, se
         <div className="mbOwn" role="group" aria-label="Ale cui">
           <button type="button" aria-pressed={own === "all"} onClick={() => setOwn("all")}>Toate <em>{items.length}</em></button>
           <button type="button" aria-pressed={own === "mine"} onClick={() => setOwn("mine")}>Ale mele <em>{items.length - firmN}</em></button>
-          <button type="button" aria-pressed={own === "firms"} className="firms" onClick={() => setOwn("firms")}>De la firme <em>{firmN}</em></button>
+          <button type="button" aria-pressed={own === "firms"} className="firms" onClick={() => setOwn("firms")}>{fromLabel} <em>{firmN}</em></button>
         </div>
       )}
       {hv === "list" && <ItemList list={list} today={today} onOpen={onOpen} grouped={st === "all"} />}
@@ -753,8 +756,8 @@ function Home({ me, items, queueN, onQueue, pos, unread, scope, setScope, st, se
 function ItemRow({ i, today, onOpen, n, sub }: { i: InspRow; today: string; onOpen: (id: string) => void; n?: number; sub?: string }) {
   const w = whenOf(i), d = w ? new Date(w) : null, isToday = w?.startsWith(today);
   return (
-    <button type="button" className={`mbItem${i.firm ? ` byFirm ${i.place === "collab" ? "collab" : "staff"}` : ""}`} onClick={() => onOpen(i.id)}>
-      {i.firm && <u className="mbFirm" title={i.firm}>{i.firm}</u>}
+    <button type="button" className={`mbItem${i.firm ? ` byFirm ${i.place === "collab" ? "collab" : "staff"}` : i.peer ? " byFirm peer" : ""}`} onClick={() => onOpen(i.id)}>
+      {(i.firm || i.peer) && <u className="mbFirm" title={i.firm ?? i.peer ?? ""}>{i.firm ?? i.peer}</u>}
       {n != null ? <span className="mbPinN" style={{ background: STATUS[i.status].fg }}>{n}</span>
         : <span className={`mbDay${isDone(i) ? " done" : isToday ? " today" : ""}`}>{d ? <><small>{isToday ? "AZI" : `${DAYS[d.getDay()]} ${d.getDate()}`}</small><b>{w!.slice(11, 16)}</b></> : <><small>FĂRĂ</small><small>DATĂ</small></>}</span>}
       <span className="mbItemTxt">
@@ -1113,7 +1116,7 @@ function Detail({ x, draft, mine, onBack, onStart, onSchedule, onAnswer, onRadar
             <span className="mbHeroTags">
               <i style={{ color: STATUS[x.status].fg, background: STATUS[x.status].bg }}>{STATUS[x.status].label}</i>
               {x.prop_type && <i>{x.prop_type}</i>}
-              {x.firm && <i className="firm">{x.firm}</i>}
+              {x.firm ? <i className="firm">{x.firm}</i> : x.peer ? <i className="peer" title="Pregătită de un coleg asociat / din Colaborări">{x.peer}</i> : null}
             </span>
             <b>{x.address}</b>
             {(x.cad_nr || x.cf_nr) && <small>{[x.cad_nr && `nr. cad. ${x.cad_nr}`, x.cf_nr && `CF ${x.cf_nr}`].filter(Boolean).join(" · ")}</small>}
@@ -1220,9 +1223,9 @@ function Detail({ x, draft, mine, onBack, onStart, onSchedule, onAnswer, onRadar
       {!!x.ro && <p className="mbNote">Asocierea cu {x.firm ?? "firma"} s-a încheiat: inspecția se poate doar citi.</p>}
       {ask && (
         <footer className="mbFoot">
-          <p className="mbAskNote"><b>Solicitare de inspecție{x.firm ? ` de la ${x.firm}` : ""}</b><small>Acceptă ca să o primești în lucru. Dacă o refuzi, se întoarce la firmă.</small></p>
+          <p className="mbAskNote"><b>Solicitare de inspecție{x.firm ? ` de la ${x.firm}` : x.peer ? ` de la ${x.peer}` : ""}</b><small>Acceptă ca să o primești în lucru. Dacă o refuzi, se întoarce la {x.firm ? "firmă" : "cine a pregătit-o"}.</small></p>
           <span className="mbGrid2">
-            <button type="button" className="mbBtn big" disabled={answering} onClick={async () => { if (!confirm("Refuzi solicitarea? Inspecția se întoarce la firmă.")) return; setAnswering(true); await onAnswer(false); setAnswering(false); }}>Refuz</button>
+            <button type="button" className="mbBtn big" disabled={answering} onClick={async () => { if (!confirm(`Refuzi solicitarea? Inspecția se întoarce la ${x.firm ? "firmă" : "cine a pregătit-o"}.`)) return; setAnswering(true); await onAnswer(false); setAnswering(false); }}>Refuz</button>
             <button type="button" className="mbBtn gold big" disabled={answering} onClick={async () => { setAnswering(true); await onAnswer(true); setAnswering(false); }}>Accept</button>
           </span>
         </footer>

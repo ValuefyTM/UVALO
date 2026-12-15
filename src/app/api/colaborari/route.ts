@@ -41,7 +41,8 @@ export async function POST(req: Request) {
   const action = String(b.action ?? "") as keyof typeof ACTIONS;
   const fn = ACTIONS[action];
   if (!fn) return err("Acțiune necunoscută.");
-  const r = (await fn(a.db, a.c.user, b)) as { error?: string };
+  // "Alege pentru lucrare" also gives (or creates) the inspection behind the post, which needs the author's context (Inspecții module, sheets)
+  const r = (action === "pick" ? await pickRequest(a.db, a.c.user, b, a.c) : await fn(a.db, a.c.user, b)) as { error?: string };
   if (r.error) return err(r.error);
   if (TRACK[action]) await track(a.db, a.c, "colaborari", TRACK[action]!, typeof b.post_id === "string" ? b.post_id : null, a.c.collab === "on" ? undefined : { test: 1 });
   return NextResponse.json(r);

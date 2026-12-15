@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { InspLocMap } from "./InspLocMap";
 import { UserAv } from "./UserAv";
-import { ASSIGN_LABEL, CONTACT_ROLES, fold, qCount, typesOf, type AssignKind, type Template } from "@/lib/insp-shared";
+import { ASSIGN_LABEL, CONTACT_ROLES, fold, propForPost, qCount, typesOf, type AssignKind, type Template } from "@/lib/insp-shared";
+import { COUNTIES, KINDS, PROPS, type Kind } from "@/lib/collab-shared";
 import { nr } from "@/lib/plural";
 
 export type FormTpl = { id: string; name: string; owner: string; version: number; prop: string | null; enforced: boolean; tpl: Template };
@@ -16,9 +17,16 @@ export type FormInit = {
 };
 
 /** Inspecție nouă / editare: the property (with a CF read automatically), the template, contact and schedule, who does it. */
-export type TeamPerson = { id: string; name: string; group: "membru" | "angajat" | "colaborator"; legit: string | null; av?: boolean; busy: { id: string; at: string; min: number }[] };
+export type TeamPerson = { id: string; name: string; group: "membru" | "angajat" | "colaborator" | "coleg"; legit: string | null; av?: boolean;
+  /** colegi asociați: this colleague takes my inspections directly (no request to accept) */
+  auto?: boolean; busy: { id: string; at: string; min: number }[] };
 const GROUPS: [TeamPerson["group"], string, string][] = [["membru", "Evaluatori din birou", ""], ["angajat", "Angajați asociați", "o primesc direct"],
-  ["colaborator", "Colaboratori asociați", "primesc o solicitare pe care o acceptă"]];
+  ["colaborator", "Colaboratori asociați", "primesc o solicitare pe care o acceptă"], ["coleg", "Colegii mei asociați", "fiecare a ales: direct sau ca solicitare"]];
+/** The "office" choice's label depends on who is in the list: office people, associated colleagues, or both. */
+export const officeLabel = (team: TeamPerson[]) => {
+  const office = team.some((p) => p.group !== "coleg"), peers = team.some((p) => p.group === "coleg");
+  return office && peers ? "Din birou sau un coleg asociat" : peers ? ASSIGN_LABEL.coleg : ASSIGN_LABEL.office;
+};
 const hm = (at: string) => at.slice(11, 16);
 const addMin = (at: string, m: number) => { const [h, mi] = hm(at).split(":").map(Number); const t = h * 60 + mi + m; return `${String(Math.floor(t / 60) % 24).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`; };
 const toMin = (x: string) => { const [h, m] = x.split(":").map(Number); return h * 60 + m; };
@@ -44,7 +52,7 @@ export function TeamPick({ team, value, onPick, date, time, dur, selfId }: { tea
               return (
                 <button key={p.id} type="button" role="radio" aria-checked={value === p.id} className={`tpRow${value === p.id ? " on" : ""}`} onClick={() => onPick(p.id)}>
                   <i className="tpRadio" aria-hidden="true" /><UserAv id={p.id} name={p.name} has={p.av} size={32} />
-                  <span className="tpName"><b>{p.name}</b><small>{p.legit ? `leg. ANEVAR ${p.legit}` : ""}</small></span>
+                  <span className="tpName"><b>{p.name}</b><small>{[p.legit ? `leg. ANEVAR ${p.legit}` : "", p.group === "coleg" ? (p.auto ? "o primește direct" : "primește o solicitare") : ""].filter(Boolean).join(" · ")}</small></span>
                   <span className={`tpAvail${bad ? " bad" : date && !d.length ? " free" : ""}`}>
                     {date
                       ? bad ? `ocupat atunci · ${d.map((b) => `${hm(b.at)}–${addMin(b.at, b.min)}`).join(", ")}`
@@ -64,8 +72,21 @@ export function TeamPick({ team, value, onPick, date, time, dur, selfId }: { tea
 
 type Located = { nr: string; uat: string; county: string; lat: number; lng: number; address: string; link: string | null };
 
-export function InspForm({ init, tpls, team, canRead, ops, lookup }: { init: FormInit; tpls: FormTpl[]; team: TeamPerson[]; canRead: boolean; ops?: boolean; lookup?: boolean }) {
+/** The Colaborări post published together with the inspection ("Un coleg din Colaborări"). */
+type CollabPost = { on: boolean; kind: Kind; note: string; city: string; county: string; prop: string; due: string; budget: string; tbd: boolean };
+
+export function InspForm({ init, tpls, team, canRead, ops, lookup, collab = null, hasPost = false }: {
+  init: FormInit; tpls: FormTpl[]; team: TeamPerson[]; canRead: boolean; ops?: boolean; lookup?: boolean;
+  /** the person has Colaborări: the post can be published from here (county = the person's, for the prefill) */
+  collab?: { city: string; county: string } | null;
+  /** editing: the inspection already has a post in Colaborări */
+  hasPost?: boolean;
+}) {
   const [v, setV] = useState(init);
+  const [cp, setCp] = useState<CollabPost>({ on: !init.id, kind: "inspectie", note: "", city: "", county: "", prop: "", due: "", budget: "", tbd: true });
+  // the post's fields follow the property until the person types in them
+  const cpCity = cp.city || v.uat, cpCounty = cp.county || v.county || collab?.county || "", cpProp = cp.prop || propForPost(v.prop_type);
+  const postNow = v.assignee_kind === "collab" && !!collab && !hasPost && cp.on;
   // the parcel from the locator plans (by the cadastral number): the small map in the side column, the address / position prefilled
   const [loc, setLoc] = useState<Located | null>(null);
   const [locMsg, setLocMsg] = useState("");
@@ -117,10 +138,16 @@ export function InspForm({ init, tpls, team, canRead, ops, lookup }: { init: For
   }
 
   async function save() {
+    if (postNow) {
+      if (cp.note.trim().length < 10) { setMsg("Descrie lucrarea pentru anunțul din Colaborări (cel puțin câteva cuvinte) sau debifează publicarea."); return; }
+      if (!cpCity.trim() || !cpCounty) { setMsg("Anunțul din Colaborări are nevoie de localitate și județ, ca să ajungă la colegii din zonă."); return; }
+    }
     setBusy(true); setMsg("");
     try {
       const r = await fetch("/api/inspectii", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
         action: "save", ...v, rooms: v.rooms.filter((x) => x.n.trim()), scheduled_at: later || !v.date ? "" : `${v.date}T${v.time || "10:00"}`, from_doc: read.length > 0,
+        // "Un coleg din Colaborări": the post goes out with the inspection (no exact address, no contact in it)
+        collab_post: postNow ? { kind: cp.kind, note: cp.note.trim(), title: "", city: cpCity.trim(), county: cpCounty, prop: cpProp, spec: "EPI", due: cp.due || null, budget: cp.tbd ? null : cp.budget } : undefined,
       }) });
       const j = (await r.json().catch(() => ({}))) as any;
       if (!r.ok) throw new Error(j.error || "Nu am putut salva.");
@@ -129,7 +156,8 @@ export function InspForm({ init, tpls, team, canRead, ops, lookup }: { init: For
         const fd = new FormData(); fd.append("id", j.id); fd.append("kind", x.kind); fd.append("file", x.f); fd.append("name", x.f.name);
         await fetch("/api/inspectii/files", { method: "POST", body: fd }).catch(() => null);
       }
-      location.href = files.length ? `/inspectii/${j.id}` : "/inspectii";
+      // with a post (or an error publishing it) the inspection page shows the Colaborări card
+      location.href = files.length || postNow ? `/inspectii/${j.id}${j.post?.error ? `?anunt=${encodeURIComponent(String(j.post.error))}` : ""}` : "/inspectii";
     } catch (e) { setMsg((e as Error).message); setBusy(false); }
   }
   async function remove() {
@@ -221,16 +249,45 @@ export function InspForm({ init, tpls, team, canRead, ops, lookup }: { init: For
         <section className="card">
           <h2><span className="inStep">4</span>Cine face inspecția</h2>
           <div className="inWhoPick" role="radiogroup" aria-label="Cine face inspecția">
-            {(Object.keys(ASSIGN_LABEL) as AssignKind[]).filter((k) => !(ops && k === "me")).map((k) => (
-              <button key={k} type="button" role="radio" aria-checked={v.assignee_kind === k} disabled={k === "office" && !team.length} onClick={() => set("assignee_kind", k)}>{ASSIGN_LABEL[k]}</button>
+            {/* "coleg" (an associated colleague) is picked in the same list as the office's people */}
+            {(Object.keys(ASSIGN_LABEL) as AssignKind[]).filter((k) => k !== "coleg" && !(ops && k === "me")).map((k) => (
+              <button key={k} type="button" role="radio" aria-checked={v.assignee_kind === k} disabled={k === "office" && !team.length} onClick={() => set("assignee_kind", k)}>{k === "office" ? officeLabel(team) : ASSIGN_LABEL[k]}</button>
             ))}
           </div>
           {ops && <p className="hint" style={{ margin: 0 }}>Ai rol operațional: pregătești inspecția pentru firmă, iar un evaluator din birou o face.</p>}
           {v.assignee_kind === "office" && team.length > 0 && (
             <TeamPick team={team} value={v.assignee_id} onPick={(id) => set("assignee_id", id)} date={later ? "" : v.date} time={v.time} dur={v.duration_min} selfId={v.id} />
           )}
-          {v.assignee_kind === "collab" && <p className="note">Inspecția așteaptă un coleg din Colaborări. Publică un anunț cu bunul; colegul ales o primește pe telefon, iar fișa, pozele și actele vin înapoi la tine. <a className="rowLink" href="/colaborari?compose=1">Pregătește anunțul →</a></p>}
-          {!team.length && <p className="hint">„Din birou” apare când biroul are evaluatori: membri sau evaluatori asociați (Firma mea → Utilizatori).</p>}
+          {v.assignee_kind === "collab" && (hasPost ? (
+            <p className="note">Inspecția are deja un anunț în Colaborări. Când alegi un coleg acolo („Alege pentru lucrare”), inspecția îi ajunge pe telefon. <a className="rowLink" href="/colaborari?view=mine">Vezi anunțul →</a></p>
+          ) : !collab ? (
+            <p className="note">Inspecția așteaptă un coleg din Colaborări. Publică un anunț cu bunul; colegul ales o primește pe telefon, iar fișa, pozele și actele vin înapoi la tine. <a className="rowLink" href="/colaborari?compose=1">Pregătește anunțul →</a></p>
+          ) : (
+            <div className={`inCollabPost${cp.on ? " on" : ""}`}>
+              <label className="check"><input type="checkbox" checked={cp.on} onChange={(e) => setCp({ ...cp, on: e.target.checked })} />
+                <span><b>Publică anunțul în Colaborări odată cu salvarea</b><small>Colegii din zonă primesc notificare. Când alegi unul („Alege pentru lucrare”), inspecția îi ajunge pe telefon, cu adresa și contactul de aici.</small></span></label>
+              {cp.on ? <>
+                <div className="inWhoPick" role="radiogroup" aria-label="Tipul anunțului">
+                  {(Object.keys(KINDS) as Kind[]).map((k) => <button key={k} type="button" role="radio" aria-checked={cp.kind === k} onClick={() => setCp({ ...cp, kind: k })}>{KINDS[k]}</button>)}
+                </div>
+                <label className="field">Descrierea lucrării <small className="hint" style={{ fontWeight: 500 }}>(fără adresa exactă și fără datele de contact — le vede doar colegul ales)</small>
+                  <textarea className="input" rows={3} maxLength={2000} value={cp.note} onChange={(e) => setCp({ ...cp, note: e.target.value })}
+                    placeholder={`ex. ${v.prop_type || "Imobil"} în ${cpCity || "localitate"}: inspecție cu fotografii și releveu, în cursul săptămânii; accesul se face cu proprietarul.`} />
+                </label>
+                <div className="grid2">
+                  <label className="field">Localitate<input className="input" value={cpCity} maxLength={80} onChange={(e) => setCp({ ...cp, city: e.target.value })} placeholder="ex. Lugoj" /></label>
+                  <label className="field">Județ<select className="select" value={cpCounty} onChange={(e) => setCp({ ...cp, county: e.target.value })}><option value="">Alege…</option>{COUNTIES.map((c) => <option key={c}>{c}</option>)}</select></label>
+                  <label className="field">Tip proprietate (în anunț)<select className="select" value={cpProp} onChange={(e) => setCp({ ...cp, prop: e.target.value })}><option value="">—</option>{PROPS.map((c) => <option key={c}>{c}</option>)}</select></label>
+                  <label className="field">Termen<input className="input" type="date" value={cp.due} onChange={(e) => setCp({ ...cp, due: e.target.value })} /></label>
+                  <div className="field">Onorariu
+                    {!cp.tbd && <input className="input" inputMode="numeric" aria-label="Buget în lei" value={cp.budget} onChange={(e) => setCp({ ...cp, budget: e.target.value.replace(/\D/g, "").slice(0, 7) })} placeholder="Buget, ex. 300 (lei)" />}
+                    <label className="check"><input type="checkbox" checked={cp.tbd} onChange={(e) => setCp({ ...cp, tbd: e.target.checked })} />De stabilit</label>
+                  </div>
+                </div>
+              </> : <p className="hint" style={{ margin: 0 }}>Anunțul se poate publica și mai târziu, din pagina inspecției.</p>}
+            </div>
+          ))}
+          {!team.length && <p className="hint">„Cineva din birou” apare când biroul are evaluatori (Firma mea → Utilizatori); un <a className="rowLink" href="/inspectii/colegi">coleg asociat</a> apare după ce v-ați asociat (Inspecții → Setări → Colegi asociați).</p>}
           <div className="field inRadarPick">
             <span>Vizibil în radar</span>
             <div className="inWhoPick" role="radiogroup" aria-label="Vizibil în radarul colegilor">
@@ -256,7 +313,7 @@ export function InspForm({ init, tpls, team, canRead, ops, lookup }: { init: For
           <b>{v.address || "Bunul"}</b>
           <small>{[v.prop_type, v.cad_nr && `nr. cad. ${v.cad_nr}`, v.lat != null ? "poziție găsită" : null].filter(Boolean).join(" · ") || "Completează datele bunului"}</small>
           <small>{tpl ? tpl.name : "Fișa nu e aleasă"}</small>
-          <small>{later || !v.date ? "De programat" : `${v.date.split("-").reverse().join(".")}, ${v.time || "10:00"}`} · {v.assignee_kind === "office" && team.find((p) => p.id === v.assignee_id)?.name || ASSIGN_LABEL[v.assignee_kind]}</small>
+          <small>{later || !v.date ? "De programat" : `${v.date.split("-").reverse().join(".")}, ${v.time || "10:00"}`} · {v.assignee_kind === "office" && team.find((p) => p.id === v.assignee_id)?.name || ASSIGN_LABEL[v.assignee_kind]}{postNow ? " · anunț la salvare" : ""}</small>
         </section>
         {msg && <p className="note" role="alert">{msg}</p>}
         <button type="button" className="btn btnGold" disabled={busy} onClick={save}>{v.id ? "Salvează modificările" : "Salvează și trimite pe telefon"}</button>

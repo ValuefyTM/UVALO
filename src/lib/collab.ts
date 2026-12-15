@@ -6,6 +6,8 @@ import { geocode } from "./gmaps";
 import { magicLink } from "./auth";
 import { esc, greetName, layout, sendEmails } from "./email";
 import { origin } from "./site";
+import type { Ctx } from "./access";
+import { inspectionForPost } from "./insp";
 import { COUNTIES, KINDS, km, POST_SPECS, PROPS, YEARS, type CollabMode, type Kind } from "./collab-shared";
 
 /* ---------- mode and test users (app_settings "collab") ---------- */
@@ -144,6 +146,8 @@ export async function saveProfile(db: D1Database, userId: string, b: Record<stri
 type PostRow = {
   id: string; user_id: string; kind: Kind; title: string; note: string; city: string; county: string; lat: number | null; lng: number | null; prop: string | null; spec: string | null;
   due: string | null; budget: number | null; status: string; chosen_id: string | null; test: number; created_at: string;
+  /** the inspection behind the post (published from the inspection form, or created when a colleague was chosen) */
+  inspection_id: string | null;
 };
 
 export function inZone(p: Pick<PostRow, "kind" | "county" | "lat" | "lng">, z: Profile | null) {
@@ -217,7 +221,7 @@ export async function collabState(db: D1Database, me: { id: string }) {
     profile,
     feed: feed.results.map((p) => ({ ...card(p), author: u(p.user_id), own: p.user_id === me.id, inZone: inZone(p, profile), requests: p.n,
       myRequest: myReqByPost.get(p.id)?.status ?? null })),
-    mine: mine.results.map((p) => ({ ...card(p), chosen_id: p.chosen_id,
+    mine: mine.results.map((p) => ({ ...card(p), chosen_id: p.chosen_id, inspection_id: p.inspection_id ?? null,
       requests: reqsOnMine.filter((r) => r.post_id === p.id).map((r) => {
         const pr = profs.get(r.user_id);
         return { id: r.id, msg: r.msg, status: r.status, created_at: r.created_at, conv_id: r.conv_id, user: u(r.user_id, !!r.conv_id),
@@ -226,7 +230,9 @@ export async function collabState(db: D1Database, me: { id: string }) {
     myRequests: myReqs.results.flatMap((r) => {
       const p = postById.get(r.post_id);
       if (!p || p.status === "deleted") return [];
-      return [{ id: r.id, status: r.status, created_at: r.created_at, msg: r.msg, post: { ...card(p), author: u(p.user_id) }, conv_id: convs.results.find((c) => c.request_id === r.id)?.id ?? null }];
+      // chosen: the inspection the author gave me through the post (on my phone)
+      return [{ id: r.id, status: r.status, created_at: r.created_at, msg: r.msg, post: { ...card(p), author: u(p.user_id) }, conv_id: convs.results.find((c) => c.request_id === r.id)?.id ?? null,
+        inspection_id: r.status === "ales" && p.chosen_id === me.id ? p.inspection_id ?? null : null }];
     }),
     convs: convs.results.flatMap((c) => {
       const p = postById.get(c.post_id);
@@ -281,10 +287,20 @@ export async function createPost(db: D1Database, me: Me, b: Record<string, unkno
   const due = typeof b.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(b.due) ? b.due : null;
   const budget = b.budget === null || b.budget === "" || b.budget === undefined ? null : Number.isFinite(Number(b.budget)) && Number(b.budget) > 0 ? Math.round(Number(b.budget)) : null;
   const title = clean(b.title, 120) || `${prop ?? "Proprietate"}, ${city}`;
+  // published from an inspection (Inspecții → "Un coleg din Colaborări"): the post stands for it; the chosen colleague receives it
+  let inspId: string | null = null;
+  if (typeof b.inspection_id === "string" && b.inspection_id) {
+    const i = await db.prepare("SELECT id, status, lat, lng FROM inspections WHERE id = ? AND created_by = ? AND deleted_at IS NULL").bind(b.inspection_id, me.id)
+      .first<{ id: string; status: string; lat: number | null; lng: number | null }>();
+    if (!i) return fail("Inspecția nu există sau nu e pregătită de tine.");
+    if (i.status === "gata" || i.status === "pred") return fail("Inspecția e deja finalizată.");
+    if (await db.prepare("SELECT 1 FROM collab_posts WHERE inspection_id = ? AND status IN ('active', 'inlucru')").bind(i.id).first()) return fail("Inspecția are deja un anunț activ în Colaborări.");
+    inspId = i.id;
+  }
   const p = await place(`${city}, județul ${county}`);
   const id = uuid(), test = await testFlag(db);
-  await db.prepare(`INSERT INTO collab_posts (id, user_id, kind, title, note, city, county, lat, lng, prop, spec, due, budget, test) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(id, me.id, kind, title, note, city, county, p?.lat ?? null, p?.lng ?? null, prop, spec, due, budget, test).run();
+  await db.prepare(`INSERT INTO collab_posts (id, user_id, kind, title, note, city, county, lat, lng, prop, spec, due, budget, test, inspection_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(id, me.id, kind, title, note, city, county, p?.lat ?? null, p?.lng ?? null, prop, spec, due, budget, test, inspId).run();
   // in-app notification for the colleagues whose zone covers the place
   const { results } = await db.prepare("SELECT * FROM collab_profiles WHERE available = 1 AND user_id <> ?").bind(me.id).all<ProfileRow>();
   const post = { kind, county, lat: p?.lat ?? null, lng: p?.lng ?? null };
@@ -376,8 +392,12 @@ export async function openConversation(db: D1Database, me: Me, b: Record<string,
   return { id };
 }
 
-/** The author chooses who does the work: the post goes "În lucru" and leaves the feed (it stays until archived). */
-export async function pickRequest(db: D1Database, me: Me, b: Record<string, unknown>) {
+/**
+ * The author chooses who does the work: the post goes "În lucru" and leaves the feed (it stays until archived). With the author's
+ * context (`c`), the inspection behind the post is given to the chosen colleague — or created now from the post — so it reaches
+ * their phone (Inspecții); the sheet, photos and documents come back to the author.
+ */
+export async function pickRequest(db: D1Database, me: Me, b: Record<string, unknown>, c?: Ctx) {
   const r = await db.prepare("SELECT * FROM collab_requests WHERE id = ?").bind(String(b.request_id ?? "")).first<{ id: string; post_id: string; user_id: string; status: string }>();
   const p = r ? await postOf(db, r.post_id) : null;
   if (!r || !p || p.user_id !== me.id) return fail("Cererea nu mai există.");
@@ -389,12 +409,17 @@ export async function pickRequest(db: D1Database, me: Me, b: Record<string, unkn
     db.prepare("UPDATE collab_requests SET status = 'ales' WHERE id = ?").bind(r.id),
   ]);
   const chosen = await db.prepare("SELECT name, email FROM users WHERE id = ?").bind(r.user_id).first<{ name: string; email: string }>();
+  // Inspecții: the inspection goes to the colleague (created from the post when the author did not publish it from an inspection)
+  const inspId = c ? await inspectionForPost(db, c, p, r.user_id).catch(() => null) : null;
   const { results: convs } = await db.prepare("SELECT id, peer_id FROM collab_convs WHERE post_id = ?").bind(p.id).all<{ id: string; peer_id: string }>();
-  for (const c of convs) await sysMessage(db, c.id, c.peer_id === r.user_id ? `${chosen?.name || chosen?.email} a fost ales pentru această lucrare. Lucrarea e acum „În lucru”.` : "Lucrarea a fost atribuită altui coleg.", test);
-  await notify(db, r.user_id, "Ai fost ales", `${nameOf(me)} te-a ales pentru lucrarea „${p.title}”`, convs.find((c) => c.peer_id === r.user_id) ? { view: "chat", conv: convs.find((c) => c.peer_id === r.user_id)!.id } : { view: "mine", tab: "req" }, test);
+  for (const cv of convs) await sysMessage(db, cv.id, cv.peer_id === r.user_id
+    ? `${chosen?.name || chosen?.email} a fost ales pentru această lucrare. Lucrarea e acum „În lucru”.${inspId ? " Inspecția i-a fost alocată în aplicația UVALO de pe telefon." : ""}`
+    : "Lucrarea a fost atribuită altui coleg.", test);
+  await notify(db, r.user_id, "Ai fost ales", `${nameOf(me)} te-a ales pentru lucrarea „${p.title}”${inspId ? "; inspecția îți apare în aplicația de pe telefon" : ""}`,
+    convs.find((cv) => cv.peer_id === r.user_id) ? { view: "chat", conv: convs.find((cv) => cv.peer_id === r.user_id)!.id } : { view: "mine", tab: "req" }, test);
   const { results: rest } = await db.prepare("SELECT user_id FROM collab_requests WHERE post_id = ? AND id <> ? AND status <> 'retras'").bind(p.id, r.id).all<{ user_id: string }>();
   for (const x of rest) await notify(db, x.user_id, "Lucrare atribuită", `Lucrarea „${p.title}” a fost atribuită altui coleg`, { view: "mine", tab: "req" }, test);
-  return { ok: true };
+  return { ok: true, inspection_id: inspId };
 }
 
 export async function setPostStatus(db: D1Database, me: Me, b: Record<string, unknown>) {

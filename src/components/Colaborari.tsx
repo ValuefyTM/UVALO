@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { CollabState, Person, Profile } from "@/lib/collab";
 import { NotifyButton } from "./NotifyButton";
 import { CollabArt } from "./CollabArt";
@@ -11,6 +11,8 @@ import { nr } from "@/lib/plural";
 type State = CollabState & { mode: CollabMode };
 type FeedPost = State["feed"][number];
 export type View = "feed" | "mine" | "chat" | "settings";
+/** `?insp=<id>`: the composer starts from an inspection I prepared (the post is tied to it; the chosen colleague gets it on the phone). */
+export type Prefill = { inspection_id: string; note: string; city: string; county: string; prop: string; prop_type: string };
 
 /* ---------- small helpers ---------- */
 
@@ -56,8 +58,8 @@ const KindTag = ({ k }: { k: Kind }) => <span className={`cbTag cbTag-${k}`}>{k 
 
 /* ---------- the module ---------- */
 
-export function Colaborari({ initial, firmsAsked = false, post, start, startConv, compose = false }: {
-  initial: State; firmsAsked?: boolean; post?: string; start?: View; startConv?: string; compose?: boolean;
+export function Colaborari({ initial, firmsAsked = false, post, start, startConv, compose = false, prefill }: {
+  initial: State; firmsAsked?: boolean; post?: string; start?: View; startConv?: string; compose?: boolean; prefill?: Prefill;
 }) {
   const [s, setS] = useState(initial);
   const [view, setView] = useState<View>(start ?? "feed"); // ?view= from the home page
@@ -65,7 +67,7 @@ export function Colaborari({ initial, firmsAsked = false, post, start, startConv
   const [mineTab, setMineTab] = useState<"posts" | "req">("posts");
   const [conv, setConv] = useState<string | null>(startConv ?? initial.convs[0]?.id ?? null);
   const [hl, setHl] = useState<string | null>(post ?? null); // ?post= (link from the email) highlights that post
-  const [toast, setToast] = useState("");
+  const [toast, setToast] = useState<ReactNode>("");
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [composeOpen, setComposeOpen] = useState(compose);
@@ -86,7 +88,7 @@ export function Colaborari({ initial, firmsAsked = false, post, start, startConv
     else { setView("feed"); setZone("colegi"); setHl(g.hl ?? null); }
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
-  const flash = (m: string) => { setToast(m); setTimeout(() => setToast((t) => (t === m ? "" : t)), 6000); };
+  const flash = (m: ReactNode) => { setToast(m); setTimeout(() => setToast((t) => (t === m ? "" : t)), 8000); };
 
   const unreadMsg = s.convs.reduce((n, c) => n + c.unread, 0);
   const newReqs = s.mine.reduce((n, p) => n + p.requests.filter((r) => r.status === "nou").length, 0);
@@ -127,7 +129,7 @@ export function Colaborari({ initial, firmsAsked = false, post, start, startConv
       {toast && <div className="cbToast" role="status"><span>{toast}</span><button type="button" className="linkBtn" onClick={() => setToast("")}>Închide</button></div>}
 
       {view === "feed" && <Feed s={s} firmsAsked={firmsAsked} zone={zone} setZone={setZone} hl={hl} composeOpen={composeOpen} setComposeOpen={setComposeOpen} reload={reload} flash={flash}
-        toMine={() => go({ view: "mine" })} toSettings={() => setView("settings")} />}
+        toMine={() => go({ view: "mine" })} toSettings={() => setView("settings")} prefill={prefill} />}
       {view === "mine" && <Mine s={s} tab={mineTab} setTab={setMineTab} reload={reload} flash={flash} openChat={(id) => { setConv(id); setView("chat"); }} />}
       {view === "chat" && <Chat s={s} active={conv} setActive={setConv} reload={reload} flash={flash} />}
       {view === "settings" && <Zones s={s} onSaved={async (m) => { await reload(); flash(m); }} toFeed={() => setView("feed")} />}
@@ -174,9 +176,9 @@ function zoneText(z: Profile) {
   return `${home}${z.extra.length ? ` · plus ${z.extra.join(", ")}` : ""} · ${k}`;
 }
 
-function Feed({ s, firmsAsked, zone, setZone, hl, composeOpen, setComposeOpen, reload, flash, toMine, toSettings }: {
+function Feed({ s, firmsAsked, zone, setZone, hl, composeOpen, setComposeOpen, reload, flash, toMine, toSettings, prefill }: {
   s: State; firmsAsked: boolean; zone: "colegi" | "firme"; setZone: (z: "colegi" | "firme") => void; hl: string | null; composeOpen: boolean; setComposeOpen: (b: boolean) => void;
-  reload: () => Promise<void>; flash: (m: string) => void; toMine: () => void; toSettings: () => void;
+  reload: () => Promise<void>; flash: (m: ReactNode) => void; toMine: () => void; toSettings: () => void; prefill?: Prefill;
 }) {
   const z = s.profile!;
   const [scope, setScope] = useState<"zone" | "all">(z.available ? "zone" : "all");
@@ -256,7 +258,7 @@ function Feed({ s, firmsAsked, zone, setZone, hl, composeOpen, setComposeOpen, r
                 </div>
                 {filtersOpen && <div className="cbBox">{filterControls}</div>}
               </div>
-              <Composer s={s} open={composeOpen} setOpen={setComposeOpen} onDone={async (m) => { await reload(); setScope("zone"); flash(m); }} />
+              <Composer s={s} open={composeOpen} setOpen={setComposeOpen} prefill={prefill} onDone={async (m) => { await reload(); setScope("zone"); flash(m); }} />
               {list.length === 0 && (
                 <div className="cbEmpty">
                   <b>{scope === "zone" ? (z.available ? "Niciun anunț în zonele tale pentru filtrele alese" : "Nu ai setat o zonă") : "Niciun anunț pentru filtrele alese"}</b>
@@ -421,9 +423,10 @@ function ProfilePreview({ s, z }: { s: State; z: Profile }) {
   );
 }
 
-function Composer({ s, open, setOpen, onDone }: { s: State; open: boolean; setOpen: (b: boolean) => void; onDone: (m: string) => Promise<void> }) {
-  const blank = () => ({ note: "", kind: "" as Kind | "", title: "", city: s.profile?.city ?? "", county: s.profile?.county ?? s.me.county ?? "", prop: "", spec: "EPI", due: "", budget: "", tbd: true });
-  const [f, setF] = useState(blank);
+function Composer({ s, open, setOpen, onDone, prefill }: { s: State; open: boolean; setOpen: (b: boolean) => void; onDone: (m: ReactNode) => Promise<void>; prefill?: Prefill }) {
+  const blank = (p?: Prefill) => ({ note: p?.note ?? "", kind: (p ? "inspectie" : "") as Kind | "", title: "", city: p?.city || (s.profile?.city ?? ""), county: p?.county || (s.profile?.county ?? s.me.county ?? ""),
+    prop: p?.prop ?? "", spec: "EPI", due: "", budget: "", tbd: true, inspection_id: p?.inspection_id ?? null });
+  const [f, setF] = useState(() => blank(prefill));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const ok = f.note.trim().length >= 10 && f.kind && f.city.trim() && f.county;
@@ -435,11 +438,20 @@ function Composer({ s, open, setOpen, onDone }: { s: State; open: boolean; setOp
     setBusy(false);
     if (r.error) return setError(r.error);
     const n = Number(r.notified) || 0;
+    const tied = f.inspection_id;
     setF(blank()); setOpen(false);
-    await onDone(`Anunțul a fost publicat. ${n === 0 ? "Deocamdată niciun coleg nu are zona aici." : n === 1 ? "Un coleg din zonă a primit notificare." : `${n} colegi din zonă au primit notificare.`}`);
+    await onDone(<>Anunțul a fost publicat{tied ? " și legat de inspecția ta" : ""}. {n === 0 ? "Deocamdată niciun coleg nu are zona aici." : n === 1 ? "Un coleg din zonă a primit notificare." : `${n} colegi din zonă au primit notificare.`}
+      {tied && <> Când alegi un coleg, inspecția îi ajunge pe telefon. <a href={`/inspectii/${tied}`}>Inspecția →</a></>}</>);
   };
   return (
     <div className={`cbCompose${open ? " open" : ""}`}>
+      {f.inspection_id && (
+        <div className="cbInspTie">
+          <b>Anunț pentru inspecția pregătită{prefill?.prop_type ? ` · ${prefill.prop_type}` : ""}</b>
+          <small>Colegul pe care îl alegi primește inspecția pe telefon, cu adresa și contactul din pregătire. În anunț nu pune adresa exactă.</small>
+          <button type="button" className="linkBtn" onClick={() => setF({ ...f, inspection_id: null })}>Fără legătura cu inspecția</button>
+        </div>
+      )}
       <div className="cbComposeTop">
         <Av p={s.me} />
         <textarea className="cbComposeText" aria-label="Descrierea lucrării" rows={open ? 4 : 1} value={f.note} maxLength={2000} onFocus={() => setOpen(true)} onChange={(e) => setF({ ...f, note: e.target.value })}
@@ -528,7 +540,14 @@ function EditPost({ p, onClose, onDone }: { p: MinePost; onClose: () => void; on
 
 const REQ_ST: Record<string, [string, string]> = { nou: ["Nou", "new"], contactat: ["În discuție", ""], ales: ["Ales", "ok"] };
 
-function Mine({ s, tab, setTab, reload, flash, openChat }: { s: State; tab: "posts" | "req"; setTab: (t: "posts" | "req") => void; reload: () => Promise<void>; flash: (m: string) => void; openChat: (id: string) => void }) {
+/** After "Alege pentru lucrare": the inspection behind the post went to the colleague's phone (or was created from the post). */
+const pickedMsg = (name: string, r: Record<string, unknown>) => (
+  <>L-ai ales pe {name}. Lucrarea e „În lucru”.{r.inspection_id
+    ? <> Inspecția i-a ajuns pe telefon; verifică adresa și contactul în <a href={`/inspectii/${String(r.inspection_id)}`}>fișa inspecției →</a></>
+    : " O arhivezi când vrei."}</>
+);
+
+function Mine({ s, tab, setTab, reload, flash, openChat }: { s: State; tab: "posts" | "req"; setTab: (t: "posts" | "req") => void; reload: () => Promise<void>; flash: (m: ReactNode) => void; openChat: (id: string) => void }) {
   const [busy, setBusy] = useState("");
   const [editing, setEditing] = useState<MinePost | null>(null);
   const act = async (key: string, body: Record<string, unknown>, done?: (r: Record<string, unknown>) => void | Promise<void>) => {
@@ -557,7 +576,8 @@ function Mine({ s, tab, setTab, reload, flash, openChat }: { s: State; tab: "pos
                 <div className="cbMineHead">
                   <div className="cbMineTop"><KindTag k={p.kind} /><span className="cbMuted">Publicat <Ago iso={p.created_at} /></span><span className={`cbSt ${st[1]}`}>{st[0]}</span></div>
                   <h3>{p.title}</h3>
-                  <div className="cbFacts"><span className="cbLoc">{where(p)}</span>{p.prop && <span className="cbFact">{p.prop}</span>}{p.spec && <span className="cbFact">{p.spec}</span>}<span className="cbFact">{dueChip(p.due).label}</span><span className="cbFact">{fee(p.budget).k} {fee(p.budget).v}</span></div>
+                  <div className="cbFacts"><span className="cbLoc">{where(p)}</span>{p.prop && <span className="cbFact">{p.prop}</span>}{p.spec && <span className="cbFact">{p.spec}</span>}<span className="cbFact">{dueChip(p.due).label}</span><span className="cbFact">{fee(p.budget).k} {fee(p.budget).v}</span>
+                    {p.inspection_id && <a className="cbFact cbFactLink" href={`/inspectii/${p.inspection_id}`} title="Inspecția din spatele anunțului">Inspecția →</a>}</div>
                 </div>
                 <div className="cbMineSub">
                   <small className="cbLabel">{p.requests.length === 1 ? "1 COLEG A CERUT DETALII" : `${p.requests.length} COLEGI AU CERUT DETALII`}{nNew ? ` · ${nNew} NOI` : ""}</small>
@@ -594,7 +614,7 @@ function Mine({ s, tab, setTab, reload, flash, openChat }: { s: State; tab: "pos
                             {busy === `c-${r.id}` ? "…" : r.conv_id ? "Deschide chat" : "Începe chat"}
                           </button>
                           {!p.chosen_id && p.status !== "archived" && (
-                            <button type="button" className="btn btnGold btnSm" disabled={!!busy} onClick={() => confirm(`Îl alegi pe ${r.user.name} pentru „${p.title}”? Anunțul trece „În lucru” și iese din feed.`) && act(`k-${r.id}`, { action: "pick", request_id: r.id }, () => flash(`L-ai ales pe ${r.user.name}. Lucrarea e „În lucru”; o arhivezi când vrei.`))}>
+                            <button type="button" className="btn btnGold btnSm" disabled={!!busy} onClick={() => confirm(`Îl alegi pe ${r.user.name} pentru „${p.title}”? Anunțul trece „În lucru” și iese din feed.${p.inspection_id ? " Inspecția pregătită îi ajunge pe telefon." : ""}`) && act(`k-${r.id}`, { action: "pick", request_id: r.id }, (x) => flash(pickedMsg(r.user.name, x)))}>
                               Alege pentru lucrare
                             </button>
                           )}
@@ -616,7 +636,8 @@ function Mine({ s, tab, setTab, reload, flash, openChat }: { s: State; tab: "pos
             return (
               <div key={r.id} className="cbMyReq">
                 <Av p={r.post.author} />
-                <span className="cbWho"><b>{r.post.title}</b><small>{r.post.author.name} · {where(r.post)}{distLabel(r.post.dist) ? ` (${distLabel(r.post.dist)})` : ""} · cerere trimisă <Ago iso={r.created_at} /></small></span>
+                <span className="cbWho"><b>{r.post.title}</b><small>{r.post.author.name} · {where(r.post)}{distLabel(r.post.dist) ? ` (${distLabel(r.post.dist)})` : ""} · cerere trimisă <Ago iso={r.created_at} /></small>
+                  {r.inspection_id && <small className="cbTied">Inspecția îți apare în aplicația de telefon · <a href={`/inspectii/${r.inspection_id}`}>vezi pe web →</a></small>}</span>
                 <span className={`cbSt ${st[1]}`}>{st[0]}</span>
                 {r.conv_id && <button type="button" className="btn btnNavy btnSm" onClick={() => openChat(r.conv_id!)}>Deschide chat</button>}
                 {r.status !== "ales" && <button type="button" className="linkBtn" disabled={!!busy} onClick={() => confirm("Îți retragi cererea?") && act(`w-${r.id}`, { action: "withdraw", id: r.id }, () => flash("Cererea a fost retrasă."))}>Retrage</button>}
@@ -633,7 +654,7 @@ function Mine({ s, tab, setTab, reload, flash, openChat }: { s: State; tab: "pos
 
 type Msg = { id: number; body: string; sys: boolean; me: boolean; at: string };
 
-function Chat({ s, active, setActive, reload, flash }: { s: State; active: string | null; setActive: (id: string) => void; reload: () => Promise<void>; flash: (m: string) => void }) {
+function Chat({ s, active, setActive, reload, flash }: { s: State; active: string | null; setActive: (id: string) => void; reload: () => Promise<void>; flash: (m: ReactNode) => void }) {
   const c = s.convs.find((x) => x.id === active) ?? null;
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [draft, setDraft] = useState("");
@@ -665,6 +686,7 @@ function Chat({ s, active, setActive, reload, flash }: { s: State; active: strin
     const r = await call({ action: "pick", request_id: c.request_id });
     if (r.error) return flash(r.error);
     await reload(); await load(c.id);
+    flash(pickedMsg(c.peer.name, r));
   };
   const stLabel = c ? (c.state === "ales" ? (c.role === "author" ? "Ales pentru lucrare · În lucru" : "Ai fost ales · În lucru") : c.state === "altul" ? "Atribuit altui coleg" : c.state === "arhivat" ? "Anunț arhivat" : c.state === "sters" ? "Anunț șters de autor" : c.role === "requester" ? "Ai cerut detalii" : "") : "";
 

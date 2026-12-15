@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { page, fmtDate } from "@/lib/guard";
-import { canPrepare, getInspection, isOps, team } from "@/lib/insp";
+import { canPrepare, getInspection, isOps, postOfInspection, team } from "@/lib/insp";
 import { InspReassign } from "@/components/InspReassign";
 import { InspSheetDelete } from "@/components/InspSheetDelete";
 import { InspDelete } from "@/components/InspDelete";
@@ -32,13 +32,18 @@ function whenLong(at: string | null, dur?: number | null) {
 const short = (s: string | null | undefined) => (s ?? "").split(" ").slice(0, 2).join(" ");
 
 /** The inspection page: the dark band (address, chips, actions), the steps, the tabs (Detalii / Fișa / Fotografii / Acte / Istoric) and the side cards. */
-export default async function InspDoc({ params }: { params: Promise<{ id: string }> }) {
+export default async function InspDoc({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ anunt?: string }> }) {
   const { id } = await params;
+  const { anunt } = await searchParams; // the post could not be published together with the inspection: the reason
   const { db, c } = await page();
   if (!c.modules.includes("inspectii")) redirect("/inspectii");
   const x = await getInspection(db, c, id);
   if (!x) notFound();
   const done = x.status === "gata" || x.status === "pred";
+  // the Colaborări post behind the inspection (published from the form, or the one the inspection was created from)
+  const post = x.assignee_kind === "collab" || c.modules.includes("colaborari") ? await postOfInspection(db, x.id) : null;
+  const postSt = post ? (post.status === "active" ? { label: "Activ", sub: post.n ? `${post.n === 1 ? "un coleg a cerut" : `${post.n} colegi au cerut`} detalii` : "încă nimeni nu a cerut detalii", cls: "acc" }
+    : post.status === "inlucru" ? { label: "În lucru", sub: x.assignee_name ? `ales ${x.assignee_name}` : "coleg ales", cls: "ok" } : { label: "Arhivat", sub: "", cls: "" }) : null;
   // who can take it over (only while it is not done, for who prepared it / the firm's viewers)
   const reassign = !done && !x.ro && canPrepare(c, x) ? await team(db, c, x.org_id) : null;
   // the sheet (a record of the property) can be deleted once it was started, and the inspection given again
@@ -366,12 +371,31 @@ export default async function InspDoc({ params }: { params: Promise<{ id: string
               <div className="ixWho">
                 <UserAv id={x.assignee_id} name={x.assignee_name ?? "?"} has={x.assignee_av} size={40} />
                 <span><b>{x.assignee_name}{x.assignee_id === c.user.id ? " (tu)" : ""}</b>
-                  <small>{x.assignee_kind === "collab" ? "Coleg din Colaborări" : x.assignee_kind === "me" ? "Inspecția ta" : "Din birou"}{x.org_name ? ` · ${x.org_name}` : ""}</small>
+                  <small>{x.assignee_kind === "collab" ? "Coleg din Colaborări" : x.assignee_kind === "coleg" ? "Coleg asociat" : x.assignee_kind === "me" ? "Inspecția ta" : "Din birou"}{x.org_name && x.assignee_kind !== "coleg" ? ` · ${x.org_name}` : ""}</small>
                   {x.assign_state === "pending" ? <small className="warn">Solicitare trimisă · așteaptă acceptarea</small> : x.assign_state === "declined" ? <small className="bad">A refuzat · alege altcineva</small> : x.assignee_legit ? <small>Legitimație ANEVAR {x.assignee_legit}</small> : null}
                 </span>
               </div>
-            ) : <p className="hint">{x.assignee_kind === "collab" ? "Un coleg din Colaborări, de ales." : x.assign_state === "declined" ? "Solicitarea a fost refuzată: alege pe altcineva din bara de sus (Realocă)." : "Încă nealocată."}</p>}
+            ) : <p className="hint">{x.assignee_kind === "collab" ? (post ? "Un coleg din Colaborări: se alege la anunț („Alege pentru lucrare”)." : "Un coleg din Colaborări, de ales.") : x.assign_state === "declined" ? "Solicitarea a fost refuzată: alege pe altcineva din bara de sus (Realocă)." : "Încă nealocată."}</p>}
           </section>
+
+          {(post || (x.assignee_kind === "collab" && !x.assignee_id && !done)) && (
+            <section className="ixCard">
+              <h2>Anunț în Colaborări{post && <a href="/colaborari?view=mine">Vezi anunțul</a>}</h2>
+              {anunt && <p className="hint bad" style={{ marginTop: 0 }}>Anunțul nu a putut fi publicat odată cu inspecția: {anunt}</p>}
+              {post && postSt ? (
+                <div className="ixKv">
+                  <small>Anunțul</small><b>{post.title}</b>
+                  <small>Starea</small><span><span className={`cbSt ${postSt.cls}`}>{postSt.label}</span>{postSt.sub ? ` · ${postSt.sub}` : ""}</span>
+                  {post.status === "active" && <><small>Apoi</small><span>când alegi un coleg la anunț, inspecția îi ajunge pe telefon, cu adresa și contactul de aici</span></>}
+                </div>
+              ) : (
+                <>
+                  <p className="hint" style={{ marginTop: 0 }}>Inspecția așteaptă un coleg din Colaborări. Publică anunțul (fără adresa exactă și contact); colegul ales o primește pe telefon, iar fișa, pozele și actele vin înapoi aici.</p>
+                  {can && c.modules.includes("colaborari") && <a className="btn btnNavy btnSm" href={`/colaborari?compose=1&insp=${x.id}`}>Publică anunțul →</a>}
+                </>
+              )}
+            </section>
+          )}
 
           <section className="ixCard">
             <h2>Programarea{can && !done && <a href={`/inspectii/nou?id=${x.id}`}>Reprogramează</a>}</h2>
