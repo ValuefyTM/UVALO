@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { UserAv } from "./UserAv";
 import { InspDelete } from "./InspDelete";
 import { fmtWhen, fold, STATUS, STATUSES, type InspRow, type Status } from "@/lib/insp-shared";
+import { nr } from "@/lib/plural";
 
 type Row = InspRow & { who: "mine" | "forme" | "forothers" | "firm" };
 type View = "list" | "split" | "map" | "cal";
@@ -25,6 +26,9 @@ const DAYS = ["LUN", "MAR", "MIE", "JOI", "VIN", "SÂM", "DUM"];
 const H0 = 7, H1 = 20, HH = 48; // calendar: 07–20 by default (widened to the week's inspections), 48 px per hour
 // text that goes into Leaflet (tooltips are inserted as HTML): addresses come from colleagues and from AI-read documents
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+/** Nobody does it yet: a colleague is to be chosen in Colaborări (with an active post: how many asked for details). */
+const waiting = (r: InspRow) => !r.assignee_id && (r.assignee_kind === "collab" || r.post_n != null);
+const waitText = (r: InspRow) => (r.post_n == null ? "coleg din Colaborări · de ales" : `Așteaptă un coleg · ${r.post_n ? nr(r.post_n, "cerere", "cereri") : "anunț activ"}`);
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const ymd = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -152,7 +156,7 @@ export function InspList({ rows: initial, meId, ops, mergeOrg = null, firmOrgs =
             {(r.prop_type || r.contact_name) && <span>{[r.prop_type, done && r.sheet_no ? r.sheet_no : r.contact_name].filter(Boolean).join(" · ")}</span>}
             {r.who === "forothers" ? <span className="ixWho"><UserAv id={r.created_by} name={r.owner_name} has={r.owner_av} size={18} />pentru {r.owner_name.split(" ").slice(0, 2).join(" ")}</span>
               : r.assignee_id && r.assignee_id !== meId ? <span className="ixWho"><UserAv id={r.assignee_id} name={r.assignee_name ?? "?"} has={r.assignee_av} size={18} />{(r.assignee_name ?? "").split(" ").slice(0, 2).join(" ")}</span>
-              : r.assignee_kind === "collab" && !r.assignee_id ? <span className="ixWho">coleg din Colaborări · de ales</span> : null}
+              : waiting(r) ? <span className={`ixWho${r.post_n ? " ask" : ""}`}>{waitText(r)}</span> : null}
             {r.assign_state === "pending" && <em>așteaptă acceptarea</em>}
             {r.assign_state === "declined" && <em className="no">refuzată · alege altcineva</em>}
             {r.lat == null && <em className="off">fără poziție pe hartă</em>}
@@ -226,7 +230,7 @@ export function InspList({ rows: initial, meId, ops, mergeOrg = null, firmOrgs =
                   <td>{r.contact_name || "—"}</td>
                   <td className="nowrap">{fmtWhen(r.scheduled_at)}</td>
                   <td>{r.who === "forothers" ? <span className="inPerson"><UserAv id={r.created_by} name={r.owner_name} has={r.owner_av} size={26} />{who === "forothers" ? r.owner_name : `Eu, pentru ${r.owner_name}`}</span>
-                    : r.assignee_kind === "collab" && !r.assignee_id ? "Coleg din Colaborări (de ales)"
+                    : waiting(r) ? <span className={`inWait${r.post_n ? " ask" : ""}`}>{r.post_n == null ? "Coleg din Colaborări (de ales)" : waitText(r)}</span>
                     : r.assignee_id ? <span className="inPerson"><UserAv id={r.assignee_id} name={r.assignee_name ?? "?"} has={r.assignee_av} size={26} />{r.assignee_id === meId ? "Eu" : r.assignee_name}
                         {r.assign_state === "pending" && <em className="inAsk">așteaptă acceptarea</em>}</span>
                     : r.assign_state === "declined" ? <em className="inAsk no">Refuzată · alege altcineva</em> : "—"}</td>

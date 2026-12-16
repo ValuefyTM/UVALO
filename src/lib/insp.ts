@@ -274,7 +274,13 @@ export async function listInspections(db: D1Database, c: Ctx) {
     ORDER BY COALESCE(i.scheduled_at, i.created_at) DESC LIMIT 800`).bind(userId, userId, ...firms).all<InspRow>();
   const who = (r: InspRow): Who => (r.created_by === userId ? (r.assignee_id && r.assignee_id !== userId) || r.assignee_kind === "collab" ? "forme" : "mine"
     : r.assignee_id === userId ? "forothers" : "firm");
-  return results.map((r) => ({ ...r, who: who(r) }));
+  // the inspections an active Colaborări post looks for a colleague for ("Așteaptă un coleg · N cereri")
+  const posts = await db.prepare(`SELECT p.inspection_id AS id, (SELECT COUNT(*) FROM collab_requests r WHERE r.post_id = p.id AND r.status <> 'retras') AS n
+    FROM collab_posts p JOIN inspections i ON i.id = p.inspection_id WHERE p.status = 'active' AND i.deleted_at IS NULL
+    AND (i.created_by = ? OR i.assignee_id = ?${firms.length ? ` OR i.org_id IN (${firms.map(() => "?").join(", ")})` : ""})`).bind(userId, userId, ...firms)
+    .all<{ id: string; n: number }>().catch(() => ({ results: [] as { id: string; n: number }[] }));
+  const postN = new Map(posts.results.map((p) => [p.id, p.n]));
+  return results.map((r) => ({ ...r, who: who(r), post_n: postN.get(r.id) ?? null }));
 }
 
 /** `{lat, lng, acc?, at?, src?}` from the phone → the stored location, or null when it is not a point in Romania. */

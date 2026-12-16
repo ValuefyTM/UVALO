@@ -26,7 +26,8 @@ export default async function ColaborariPage({ searchParams }: { searchParams: P
     if (i) prefill = { inspection_id: i.id, note: i.notes ?? "", city: i.uat ?? "", county: i.county ?? "", prop: propForPost(i.prop_type), prop_type: i.prop_type ?? "" };
   }
   return (
-    <AppShell c={c} active="colaborari" title="Colaborări" subtitle="Lucrări ocazionale de la colegi: inspecții și rapoarte + inspecție">
+    <AppShell c={c} active="colaborari" title="Colaborări" subtitle="Lucrări ocazionale de la colegi: inspecții și rapoarte + inspecție"
+      actions={state ? <div id="cbHead" className="cbHead" /> : undefined}>
       {state ? <Colaborari initial={{ ...state, mode: c.collab }} firmsAsked={firmsAsked} post={typeof post === "string" && /^[\w-]{8,64}$/.test(post) ? post : undefined}
         start={start} startConv={typeof conv === "string" && /^[\w-]{8,64}$/.test(conv) ? conv : undefined} compose={compose === "1" || !!prefill} prefill={prefill} /> : (
         <div className="note">Colaborările vin în curând în UVALO. Le poți urmări din pagina de start („Anunță-mă la lansare”).</div>

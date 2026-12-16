@@ -7,7 +7,8 @@ import { aiTotals, aiUsage, FEATURES, userLimits, PROMPT_DEFAULTS, PROMPT_LABELS
 import { roDate } from "@/lib/plan-format";
 import { AdminShell } from "@/components/AdminShell";
 import { AiLimits, CollabAdmin, LaunchMail, FeatureSwitches, PromptEditor, ToolSwitch, UserLimits } from "@/components/admin";
-import { collabCounts, collabSettings, launchSubscribers, testUsers } from "@/lib/collab";
+import { collabCounts, collabProblems, collabSettings, launchSubscribers, testUsers } from "@/lib/collab";
+import { RATINGS } from "@/lib/collab-shared";
 import { modeSettings } from "@/lib/modmode";
 import { appStats } from "@/lib/insp";
 import { inspLaunchList } from "@/lib/insp-launch";
@@ -181,7 +182,7 @@ export default async function Instrument({ params }: { params: Promise<{ key: st
 
   if (key === "colaborari") {
     const cs = await collabSettings(db);
-    const [users, counts, all, firms, actv, subs] = await Promise.all([testUsers(db, cs.users), collabCounts(db),
+    const [users, counts, all, firms, actv, subs, probs, jobs] = await Promise.all([testUsers(db, cs.users), collabCounts(db),
       db.prepare(`SELECT u.id, COALESCE(NULLIF(u.name, ''), u.email) AS name, u.email, u.anevar_no AS anevar, u.is_superadmin AS sup,
           (SELECT o.name FROM memberships m JOIN orgs o ON o.id = m.org_id WHERE m.user_id = u.id AND m.status = 'active' ORDER BY o.name LIMIT 1) AS org
         FROM users u WHERE u.status = 'active' ORDER BY name COLLATE NOCASE LIMIT 3000`)
@@ -194,11 +195,54 @@ export default async function Instrument({ params }: { params: Promise<{ key: st
       db.prepare(`SELECT COALESCE(NULLIF(u.name, ''), u.email) AS name, u.email, u.anevar_no AS anevar, p.county, p.city, p.available, p.zone_mode, p.radius, p.extra, p.test, p.created_at AS at
         FROM collab_profiles p JOIN users u ON u.id = p.user_id ORDER BY p.created_at DESC LIMIT 2000`)
         .all<{ name: string; email: string; anevar: string | null; county: string | null; city: string | null; available: number; zone_mode: string; radius: number; extra: string; test: number; at: string }>(),
-      launchSubscribers(db)]);
+      launchSubscribers(db),
+      collabProblems(db),
+      // how the posts end: chosen and finished, archived by themselves after the question „Lucrarea s-a rezolvat?”
+      db.prepare(`SELECT SUM(status = 'active') AS act, SUM(status = 'inlucru') AS work, SUM(status = 'finalizat') AS fin, SUM(auto_archived_at IS NOT NULL) AS auto,
+          SUM(expire_asked_at IS NOT NULL AND status IN ('active', 'inlucru')) AS asked FROM collab_posts WHERE status <> 'deleted'`)
+        .first<{ act: number | null; work: number | null; fin: number | null; auto: number | null; asked: number | null }>().catch(() => null)]);
     const subsWaiting = subs.filter((r) => !r.active && !r.mailed);
+    const rated = (probs.tally.good ?? 0) + (probs.tally.ok ?? 0) + (probs.tally.bad ?? 0);
     return (
       <AdminShell c={c} active="instrumente" pending={pending} title={tool.name} subtitle="Mod de lucru, grupul de test și statistici" actions={<a className="btn btnGhost btnSm" href="/admin/instrumente">← Instrumente</a>}>
         <CollabAdmin mode={cs.mode} users={users} counts={counts} accounts={all.results} />
+        <section className="card" id="probleme">
+          <div className="cardHead"><h2>Lucrări și note</h2>{(probs.tally.bad ?? 0) > 0 && <span className="pill pillWarn"><i />{probs.tally.bad} cu probleme</span>}</div>
+          <p className="hint">Cum se încheie anunțurile: colegul ales, lucrarea marcată finalizată de autor și nota lui („Cum a mers?”). Pe profilul colegului apar doar
+            recomandările; „{RATINGS.bad}” ajunge doar aici și pe emailul super-adminilor. După termen (sau după o lună fără termen) autorul e întrebat dacă lucrarea s-a
+            rezolvat; fără răspuns, anunțul se arhivează singur în 7 zile.</p>
+          <div className="kpis">
+            <div className="kpi"><b>{jobs?.act ?? 0}</b><small>anunțuri active</small></div>
+            <div className="kpi"><b>{jobs?.work ?? 0}</b><small>în lucru (coleg ales)</small></div>
+            <div className="kpi"><b>{jobs?.fin ?? 0}</b><small>finalizate</small></div>
+            <div className="kpi"><b>{jobs?.asked ?? 0}</b><small>întrebate „s-a rezolvat?”</small></div>
+            <div className="kpi"><b>{jobs?.auto ?? 0}</b><small>arhivate automat</small></div>
+          </div>
+          <div className="kpis" style={{ marginTop: 10 }}>
+            <div className="kpi"><b>{probs.tally.good ?? 0}</b><small>„{RATINGS.good}”</small></div>
+            <div className="kpi"><b>{probs.tally.ok ?? 0}</b><small>„{RATINGS.ok}”</small></div>
+            <div className="kpi"><b>{probs.tally.bad ?? 0}</b><small>„{RATINGS.bad}”</small></div>
+            <div className="kpi"><b>{rated && jobs?.fin ? `${Math.round((rated / jobs.fin) * 100)}%` : "—"}</b><small>din cele finalizate au notă</small></div>
+          </div>
+          <h3 style={{ margin: "14px 0 6px", fontSize: 15 }}>Au fost probleme</h3>
+          {probs.list.length ? (
+            <div className="tableWrap">
+              <table className="table" style={{ minWidth: 0 }}>
+                <thead><tr><th>Lucrarea</th><th>Autorul a spus</th><th>Colegul ales</th><th>Când</th></tr></thead>
+                <tbody>{probs.list.map((r) => (
+                  <tr key={r.post_id}>
+                    <td><b>{r.title}</b><div className="muted" style={{ fontSize: 12 }}>{r.kind === "raport" ? "Raport + inspecție" : "Inspecție"} · {r.city}, {r.county}{r.test ? " · în test" : ""}</div></td>
+                    <td>{r.note ? `„${r.note}”` : <span className="muted">fără text</span>}
+                      <div className="muted" style={{ fontSize: 12 }}>{r.by_id ? <a href={`/admin/activitate?user=${r.by_id}`}>{r.by_name || r.by_email}</a> : "cont șters"}</div></td>
+                    <td>{r.user_id ? <a href={`/admin/activitate?user=${r.user_id}`}>{r.user_name || r.user_email}</a> : "cont șters"}
+                      {r.user_email && <div className="muted" style={{ fontSize: 12 }}>{r.user_email}</div>}</td>
+                    <td className="nowrap">{fmtDate(r.created_at, true)}</td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            </div>
+          ) : <p className="hint">Nicio lucrare marcată „{RATINGS.bad}”.</p>}
+        </section>
         <section className="card">
           <div className="cardHead"><h2>Cine a activat Colaborările</h2><span className="pill pillOk"><i />{actv.results.length}</span></div>
           <p className="hint">Conturile care și-au completat activarea (profil și zonă). Pe Acasă și în pagina de activare apare „{Math.max(20, actv.results.length)} colegi l-au activat deja” (minimum 20).</p>
