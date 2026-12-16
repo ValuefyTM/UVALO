@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { CONTACT_ROLES, fmtWhen, isOptional, photoCategories, PROP_TYPES, typesOf, ROOM_FIELDS, roomDone, STANDARD_ROOMS, STATUS, type InspRow, type Question, type SubQ, subKey, type Template } from "@/lib/insp-shared";
 import { allFiles, allFinish, delFile, flush, progress, putFile, putFinish, readExif, shrink, type QPhoto, type UploadProgress } from "./store";
 import { InstallHint } from "./InstallHint";
-import { MobileCollab } from "./MobileCollab";
+import { MobileCollab, type CTab, type CView } from "./MobileCollab";
 import { DocViewer } from "./DocViewer";
 import { gpsFix, LocPick, type Loc } from "./LocPick";
 import { SigCard } from "./SigCard";
@@ -35,11 +35,12 @@ type Info = { stats: { total: number; month: number; last: string | null; avg_mi
 type Tpl = { id: string; name: string; prop_type: string | null };
 type Notif = { id: number; insp: string; at: string; text: string; address: string; who: string | null };
 type Reminder = { key: string; insp: string; when: string; address: string; today: boolean };
+type Invite = { id: string; user: { id: string; name: string; legit: string | null; county: string | null; av: boolean }; created_at: string };
 type Draft = { answers: Record<string, string | string[]>; rooms: Room[]; findings: { diff: string; defects: string; notes: string }; started_at: string;
   sig?: string | null; signer?: { who: "contact" | "other"; other: string }; // the signature stays on the phone until the inspection is sent
   loc?: Loc | null; // where the inspection is made: the GPS fix taken when the sheet was opened, or the pin moved on the map before signing
   rev?: number }; // the sheet it belongs to (inspections.sheet_rev): a sheet deleted on the web makes the phone's draft obsolete
-type View = { v: "home" } | { v: "detail"; id: string } | { v: "form"; id: string; sec: number } | { v: "rooms"; id: string } | { v: "photos"; id: string } | { v: "sign"; id: string } | { v: "queue" } | { v: "collab" } | { v: "account" } | { v: "new" } | { v: "notifs" } | { v: "radar"; id: string } | { v: "loc" } | { v: "edit"; id: string };
+type View = { v: "home" } | { v: "detail"; id: string } | { v: "form"; id: string; sec: number } | { v: "rooms"; id: string } | { v: "photos"; id: string } | { v: "sign"; id: string } | { v: "queue" } | { v: "collab"; c?: CView } | { v: "account" } | { v: "new" } | { v: "notifs" } | { v: "radar"; id: string } | { v: "loc" } | { v: "edit"; id: string };
 
 const DAYS = ["DUM", "LUN", "MAR", "MIE", "JOI", "VIN", "SÂM"];
 const MONTHS = ["ianuarie", "februarie", "martie", "aprilie", "mai", "iunie", "iulie", "august", "septembrie", "octombrie", "noiembrie", "decembrie"];
@@ -86,6 +87,9 @@ export function MobileApp() {
   const [state, setState] = useState<"boot" | "login" | "noaccess" | "app">("boot");
   const [items, setItems] = useState<InspRow[]>([]);
   const [collabOn, setCollabOn] = useState(false); // Colaborări open for this account (same mode as on the web)
+  const [collabNew, setCollabNew] = useState(0); // unread Colaborări notifications: the badge on the menu
+  // invitations to be associated colleagues (Inspecții → Colegi asociați), answered from the phone too
+  const [invites, setInvites] = useState<Invite[]>([]);
   const [locOn, setLocOn] = useState(true); // the cadastral locator is in the account's modules
   const [survey, setSurvey] = useState<SurveyState | null>(null); // the feedback questionnaire, mandatory once (same as on the web)
   const locSeen = useRef(false); // the locator tab, once opened, stays loaded (the map keeps its place between tabs)
@@ -131,6 +135,12 @@ export function MobileApp() {
     return () => ro.disconnect();
   });
   const go = useCallback((v: View) => { setViewState(v); history.pushState({ mbv: v }, ""); window.scrollTo(0, 0); }, []);
+  // the screens inside the Colaborări tab are entries of the same history (Back on the phone); the tabs replace their entry
+  const collabNav = useCallback((c: CView, replace?: boolean) => {
+    const v: View = { v: "collab", c };
+    if (replace) { history.replaceState({ mbv: v }, ""); setViewState(v); } else go(v);
+  }, [go]);
+  const collabTab = useRef<CTab>("feed"); // the Colaborări tab used last: the menu opens it again
   // the phone's Back button moves between the app's screens; caught before the Next.js router, which would reload the page
   useEffect(() => {
     const on = (e: PopStateEvent) => { e.stopImmediatePropagation(); setViewState((e.state?.mbv as View) ?? { v: "home" }); };
@@ -147,6 +157,7 @@ export function MobileApp() {
     setItems((j.items as InspRow[]) ?? []);
     setFirms((j.firms as { id: string; name: string }[]) ?? []);
     setCollabOn(!!j.collabOn); setLocOn(j.locOn !== false); setAppUrl(String(j.app ?? ""));
+    setCollabNew(Number(j.collabNew) || 0); setInvites((j.peerInvites as Invite[]) ?? []);
     setSurvey((j.survey as SurveyState | null) ?? null);
     setInfo((j.info as Info) ?? null);
     setTpls((j.templates as Tpl[]) ?? []);
@@ -202,6 +213,19 @@ export function MobileApp() {
       // also when the installed app started with its manifest token (?pair=…&auto=1) and was already signed in
       void fetch("/api/m/device", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ standalone }) }).catch(() => {});
       if (openId) { history.replaceState(null, "", location.pathname); void openRef.current(openId); }
+      // a Colaborări notification (push): the tab, and the post or the conversation it is about
+      const ct = sp.get("collab"), post = sp.get("post"), conv = sp.get("conv");
+      if (ct === "feed" || ct === "mine" || ct === "chat") {
+        history.replaceState(null, "", location.pathname);
+        if (ct === "mine") go({ v: "collab", c: { tab: "mine", mt: "posts", hl: post ?? undefined } });
+        else {
+          go({ v: "collab", c: { tab: ct } });
+          if (ct === "feed" && post) go({ v: "collab", c: { tab: "feed", sub: { s: "post", id: post } } });
+          if (ct === "chat" && conv) go({ v: "collab", c: { tab: "chat", sub: { s: "conv", id: conv } } });
+        }
+      }
+      // an invitation to be associated colleagues: the card on the home screen
+      if (sp.get("peers")) history.replaceState(null, "", location.pathname);
     })();
     if ("serviceWorker" in navigator && !location.pathname.startsWith("/m")) navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
     setOnline(navigator.onLine);
@@ -212,7 +236,7 @@ export function MobileApp() {
     const t = setInterval(() => { void flush().then(refreshQueue); }, 30000);
     if ("geolocation" in navigator) navigator.geolocation.watchPosition((p) => { pos.current = [p.coords.latitude, p.coords.longitude]; }, () => {}, { enableHighAccuracy: true, maximumAge: 30000 });
     return () => { window.removeEventListener("online", up); window.removeEventListener("offline", down); clearInterval(t); };
-  }, [load, refreshQueue, apply]);
+  }, [load, refreshQueue, apply, go]);
 
   const curId = useRef<string | null>(null);
   const fetchRef = useRef<(id: string) => Promise<Insp | null>>(async () => null);
@@ -439,8 +463,9 @@ export function MobileApp() {
   );
 
   const queueN = pending.length + finishQ;
-  const nav = view.v === "home" || view.v === "queue" || view.v === "collab" || view.v === "account" || view.v === "loc";
+  const nav = view.v === "home" || view.v === "queue" || (view.v === "collab" && !view.c?.sub) || view.v === "account" || view.v === "loc";
   if (view.v === "loc" && !locSeen.current) locSeen.current = true;
+  if (view.v === "collab" && view.c?.tab && view.c.tab !== "new") collabTab.current = view.c.tab;
   // the bell: today's / tomorrow's inspections not started yet, and what others did on my inspections
   const tday = ymd(new Date()), tmrw = ymd(new Date(Date.now() + 864e5));
   const reminders: Reminder[] = items.filter((i) => (i.status === "plan" || i.status === "prog") && i.scheduled_at && [tday, tmrw].includes(i.scheduled_at.slice(0, 10)))
@@ -465,7 +490,14 @@ export function MobileApp() {
       )}
       <div className="mbPage" style={pull || drag ? { transform: `translateY(${pull}px)`, transition: drag ? "none" : undefined } : undefined}>
       {!online && <div className="mbOffline">Fără semnal · lucrezi pe telefon, se trimite când revine rețeaua</div>}
-      {view.v === "home" && <Home me={me} items={items.filter((i) => !isDone(i) && !finished.has(i.id))} queueN={queueN} onQueue={() => go({ v: "queue" })} pos={pos} unread={unread} scope={scope} setScope={setScope} st={st} setSt={setSt} onBell={() => go({ v: "notifs" })} onMe={() => go({ v: "account" })} onSchedule={setSched} onNew={() => go({ v: "new" })} onOpen={(id) => open(id, { v: "detail", id })} onStart={(id) => open(id, { v: "form", id, sec: 0 })} />}
+      {view.v === "home" && <Home me={me} items={items.filter((i) => !isDone(i) && !finished.has(i.id))} queueN={queueN} onQueue={() => go({ v: "queue" })} pos={pos} unread={unread} scope={scope} setScope={setScope} st={st} setSt={setSt} onBell={() => go({ v: "notifs" })} onMe={() => go({ v: "account" })} onSchedule={setSched} onNew={() => go({ v: "new" })} onOpen={(id) => open(id, { v: "detail", id })} onStart={(id) => open(id, { v: "form", id, sec: 0 })}
+        invites={invites} onInvite={async (id, ok) => {
+          const r = await fetch("/api/inspectii/colegi", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: ok ? "accept" : "decline", id }) }).catch(() => null);
+          if (!r?.ok) { say(r ? String((await J(r)).error || "Nu a mers.") : "Fără semnal: încearcă din nou când ai rețea."); return; }
+          setInvites((l) => l.filter((x) => x.id !== id));
+          say(ok ? "Sunteți colegi asociați: vă puteți da inspecții direct." : "Invitația a fost refuzată.");
+          void load();
+        }} />}
       {view.v === "radar" && <Radar inspId={view.id} myName={me?.name ?? ""} onBack={() => history.back()} />}
       {view.v === "detail" && cur && <Detail x={cur} draft={draft} mine={!cur.ro && (!me || cur.assignee_id === me.id)} onSchedule={setSched}
         onRadar={me?.super && me.id === cur.assignee_id ? () => go({ v: "radar", id: cur.id }) : undefined}
@@ -498,7 +530,8 @@ export function MobileApp() {
       {view.v === "sign" && cur && draft && <Sign x={cur} d={draft} photos={pending.filter((p) => p.insp === cur.id && p.kind === "photo").length + cur.files.filter((f) => f.kind === "photo").length} change={change} onBack={() => history.back()} onFinish={finish}
         onRooms={() => go({ v: "rooms", id: cur.id })} onPhotos={() => go({ v: "photos", id: cur.id })} />}
       {view.v === "queue" && <Queue pending={pending} finishN={finishQ} items={items} online={online} onSend={async () => { const n = await sendAll(); say(n ? "Mai sunt elemente de trimis." : "Totul a fost trimis."); }} />}
-      {view.v === "collab" && <MobileCollab on={collabOn} app={appUrl} online={online} say={say} pos={pos} onMe={() => go({ v: "account" })} me={me && <Avatar me={me} />} />}
+      {view.v === "collab" && <MobileCollab on={collabOn} app={appUrl} online={online} say={say} pos={pos} onMe={() => go({ v: "account" })} me={me && <Avatar me={me} />}
+        view={view.c ?? {}} nav={collabNav} back={() => history.back()} onCount={setCollabNew} onInsp={(id) => void open(id, { v: "detail", id })} />}
       {view.v === "notifs" && <Notifs notifs={notifs} reminders={reminders} seenAt={seen.at} onBack={() => { markSeen(); history.back(); }}
         onOpen={(id) => { markSeen(); void open(id, { v: "detail", id }); }} />}
       {view.v === "account" && <Account onBack={() => history.back()} me={me} info={info} done={items.filter(isDone)} onOpen={(id) => open(id, { v: "detail", id })} queueN={queueN} online={online} onSend={async () => { const n = await sendAll(); say(n ? "Mai sunt elemente de trimis." : "Totul a fost trimis."); }} say={say} />}
@@ -522,7 +555,7 @@ export function MobileApp() {
           <button type="button" className="mbNavLoc" aria-label="Localizator cadastral" aria-current={view.v === "loc" ? "page" : undefined} onClick={() => go({ v: "loc" })}>
             <span><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round"><path d="M12 21.5s-6.5-6.1-6.5-11.2a6.5 6.5 0 0 1 13 0c0 5.1-6.5 11.2-6.5 11.2z" /><circle cx="12" cy="10.2" r="2.4" /></svg></span>
           </button>
-          <button type="button" aria-current={view.v === "collab" ? "page" : undefined} onClick={() => go({ v: "collab" })}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="8" cy="8" r="3.2" /><circle cx="17" cy="9" r="2.6" /><path d="M2.5 20c.8-3.4 3-5.4 5.5-5.4s4.7 2 5.5 5.4M14 15c2.6-.6 5.6.6 7 4.6" /></svg><span>Colaborări</span></button>
+          <button type="button" aria-current={view.v === "collab" ? "page" : undefined} aria-label={collabNew ? `Colaborări, ${collabNew} noi` : undefined} onClick={() => go({ v: "collab", c: { tab: collabTab.current } })}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="8" cy="8" r="3.2" /><circle cx="17" cy="9" r="2.6" /><path d="M2.5 20c.8-3.4 3-5.4 5.5-5.4s4.7 2 5.5 5.4M14 15c2.6-.6 5.6.6 7 4.6" /></svg><span>Colaborări</span>{collabNew > 0 && <i>{collabNew > 9 ? "9+" : collabNew}</i>}</button>
         </nav>
       )}
       {sched && <ScheduleSheet x={sched} online={online} onClose={() => setSched(null)} onSave={async (when, dur) => {
@@ -639,10 +672,11 @@ const whenOf = (i: InspRow): string | null => (isDone(i) && i.finished_at ? loca
   : i.redo_note && i.redo_prev_at ? localStamp(i.redo_prev_at) : i.scheduled_at);
 const canSchedule = (i: { status: string }) => i.status === "prog" || i.status === "plan";
 
-function Home({ me, items, queueN, onQueue, pos, unread, scope, setScope, st, setSt, onBell, onMe, onNew, onOpen, onStart, onSchedule }: {
+function Home({ me, items, queueN, onQueue, pos, unread, scope, setScope, st, setSt, onBell, onMe, onNew, onOpen, onStart, onSchedule, invites, onInvite }: {
   me: Me | null; items: InspRow[]; queueN: number; onQueue: () => void; unread: number; scope: Scope; setScope: (s: Scope) => void; st: StatF; setSt: (s: StatF) => void; onBell: () => void; onMe: () => void; pos: React.RefObject<[number, number] | null>; onNew: () => void; onOpen: (id: string) => void;
-  onStart: (id: string) => void; onSchedule: (x: Sched) => void;
+  onStart: (id: string) => void; onSchedule: (x: Sched) => void; invites: Invite[]; onInvite: (id: string, ok: boolean) => Promise<void>;
 }) {
+  const [answering, setAnswering] = useState("");
   const [hv, setHv] = useState<HView>("list");
   // whose: mine (my account) or received from the firms I work with (angajat / colaborator); only shown when there are such
   const [own, setOwn] = useState<"all" | "mine" | "firms">("all");
@@ -721,6 +755,20 @@ function Home({ me, items, queueN, onQueue, pos, unread, scope, setScope, st, se
           </div>
         ) : <div className="mbNext mbNextNone"><span>Nicio inspecție programată</span></div>}
       </header>
+      {invites.map((x) => (
+        <section key={x.id} className="mbCard mbInvite" aria-label="Invitație de colegi asociați">
+          <span className="mbInviteTop">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            {x.user.av ? <img className="mbAvImg" src={`/api/avatar/${x.user.id}`} alt="" /> : <span className="mbAvImg" aria-hidden="true">{initials(x.user.name)}</span>}
+            <span><b>{x.user.name} vrea să fiți colegi asociați</b>
+              <small>{[x.user.legit ? `leg. ${x.user.legit}` : null, x.user.county, "vă puteți da inspecții direct"].filter(Boolean).join(" · ")}</small></span>
+          </span>
+          <span className="mbGrid2">
+            <button type="button" className="mbBtn" disabled={!!answering} onClick={async () => { setAnswering(x.id); await onInvite(x.id, false); setAnswering(""); }}>Refuz</button>
+            <button type="button" className="mbBtn gold" disabled={!!answering} onClick={async () => { setAnswering(x.id); await onInvite(x.id, true); setAnswering(""); }}>Accept</button>
+          </span>
+        </section>
+      ))}
       <InstallHint />
       <div className="mbTools">
         {hv === "cal" ? <b className="mbToolsT">Calendar</b> : (

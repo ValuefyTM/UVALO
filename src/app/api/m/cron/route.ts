@@ -1,8 +1,10 @@
 import { getDb } from "@/lib/db";
 import { notifyUser, once } from "@/lib/webpush";
+import { collabExpiry } from "@/lib/collab";
 
 // Called every 15 minutes by the worker's schedule (worker.ts → scheduled), with the key it keeps in app_settings ("cron_key").
 // Sends the phone reminders: an hour before each scheduled inspection, and in the morning the day's inspections.
+// Colaborări: asks the authors of posts past their date whether the job was done, and archives the ones left without an answer.
 
 /** "Now" in Romania, as the inspections store their time ("2026-10-16T10:00"). */
 function local(d = new Date()) {
@@ -41,5 +43,6 @@ export async function POST(req: Request) {
     }
   }
   await db.prepare("DELETE FROM insp_push_sent WHERE at < ?").bind(new Date(Date.now() - 30 * 864e5).toISOString()).run();
-  return Response.json({ ok: true, sent });
+  const collab = await collabExpiry(db).catch(() => null);
+  return Response.json({ ok: true, sent, collab });
 }

@@ -7,6 +7,7 @@ import type { Ctx } from "@/lib/access";
 import { firstName, initials as initialsOf } from "@/lib/guard";
 import { uats } from "@/lib/cadastre";
 import { activatedCount, collabState, relevantCount } from "@/lib/collab";
+import { openMine } from "@/lib/collab-shared";
 import { canPrepare, devices, inspUrl, isOps, listInspections, phoneNotifs } from "@/lib/insp";
 import { supportUnread } from "@/lib/support";
 import { AppShell } from "./AppShell";
@@ -36,6 +37,9 @@ function stamp(iso: string) {
   if (dayOf(d) === dayOf(new Date(Date.now() - 864e5))) return "ieri";
   return d.toLocaleDateString("ro-RO", { weekday: "short", day: "numeric", timeZone: TZ }).replace(".", "");
 }
+/** The page a Colaborări notification is about (the conversation, my post, the post in the feed). */
+const collabHref = (g: { view?: string; conv?: string; hl?: string }) =>
+  g.view === "chat" && g.conv ? `/colaborari?view=chat&conv=${g.conv}` : g.view === "mine" ? `/colaborari?view=mine${g.hl ? `&post=${g.hl}` : ""}` : g.hl ? `/colaborari?post=${g.hl}` : "/colaborari";
 const short = (a: string) => a.split(",").slice(0, 2).join(",").trim();
 const plural = (n: number, one: string, many: string) => (n === 1 ? `o ${one}` : nr(n, one, many));
 const Plus = () => <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>;
@@ -107,7 +111,7 @@ export async function HomeDash({ db, c }: { db: Db; c: Ctx }) {
   const onSite = todayRows.filter((r) => r.status === "lucru").length;
   // the map / calendar / list: only what is not finished (În lucru, Programată, De programat)
   const mapRows: HdRow[] = rows.filter((r) => mineToDo(r) && open.includes(r)).slice(0, 120);
-  const rank = (r: (typeof rows)[number]) => (r.status === "lucru" ? 0 : r.status === "plan" ? 1 : 2);
+  const rank = (r: { status: string }) => (r.status === "lucru" ? 0 : r.status === "plan" ? 1 : 2);
   const listRows: HdRow[] = [...mapRows].sort((a, b) => rank(a) - rank(b) || (a.scheduled_at ?? "9999").localeCompare(b.scheduled_at ?? "9999")).slice(0, 6);
 
   // the month: inspections finished by me, average time, photos; inspections per week (last 8 weeks)
@@ -130,7 +134,7 @@ export async function HomeDash({ db, c }: { db: Db; c: Ctx }) {
 
   /* ---------- Colaborări ---------- */
   const zone = cs?.profile ? cs.feed.filter((p) => p.inZone && !p.own).sort((a, b) => b.created_at.localeCompare(a.created_at)) : [];
-  const myPost = cs?.mine.find((p) => p.status === "active" || p.status === "inlucru");
+  const myPost = cs ? openMine(cs.mine)[0] : undefined; // the one with new requests first
   const unread = cs ? cs.convs.reduce((s, x) => s + (x.unread || 0), 0) : 0;
   const unreadConv = cs?.convs.find((x) => x.unread > 0) ?? null;
 
@@ -141,10 +145,13 @@ export async function HomeDash({ db, c }: { db: Db; c: Ctx }) {
   for (const r of verify.slice(0, 2)) todo.push({ ico: "✓", tone: "green", title: `Verifică fișa${r.sheet_no ? ` ${r.sheet_no}` : ""}`, sub: `${short(r.address)} · finalizată ${r.finished_at ? ago(r.finished_at) : ""}${r.assignee_id && r.assignee_id !== uid && r.assignee_name ? ` de ${r.assignee_name.split(" ")[0]}` : ""}`, href: `/inspectii/${r.id}`, act: "Deschide" });
   for (const r of pending.slice(0, 1)) todo.push({ ico: "?", tone: "violet", title: `${r.assignee_name ?? "Colaboratorul"} n-a răspuns`, sub: `Solicitare · ${short(r.address)}`, href: `/inspectii/${r.id}`, act: "Vezi" });
   if (unplanned.length) todo.push({ ico: String(unplanned.length), tone: "gold", title: `${plural(unplanned.length, "inspecție", "inspecții")} fără dată`, sub: unplanned.slice(0, 2).map((r) => short(r.address).split(",")[0]).join(" · "), href: unplanned.length === 1 ? `/inspectii/nou?id=${unplanned[0].id}` : "/inspectii", act: "Programează" });
-  if (myPost && myPost.requests.some((q) => !q.conv_id)) {
-    const n = myPost.requests.filter((q) => !q.conv_id).length;
-    todo.push({ ico: "→", tone: "violet", title: `${plural(n, "cerere nouă", "cereri noi")} la anunțul tău`, sub: `${myPost.title || myPost.prop} · ${myPost.city}`, href: "/colaborari?view=mine", act: "Vezi" });
+  // my posts: the colleagues who asked and wait for an answer, and the question „Lucrarea s-a rezolvat?” after the due date
+  for (const p of (cs?.mine ?? []).filter((x) => x.status === "active" && x.requests.some((q) => q.status === "nou")).slice(0, 1)) {
+    const n = p.requests.filter((q) => q.status === "nou").length;
+    todo.push({ ico: "→", tone: "violet", title: `${plural(n, "cerere nouă", "cereri noi")} la anunțul tău`, sub: `${p.title || p.prop} · ${p.city}`, href: `/colaborari?view=mine&post=${p.id}`, act: "Vezi" });
   }
+  for (const p of (cs?.mine ?? []).filter((x) => x.expire_asked_at && (x.status === "active" || x.status === "inlucru")).slice(0, 1))
+    todo.push({ ico: "?", tone: "gold", title: "Lucrarea s-a rezolvat?", sub: `${p.title || p.prop} · fără răspuns, anunțul se arhivează singur`, href: `/colaborari?view=mine&post=${p.id}`, act: "Răspunde" });
   if (unread) todo.push({ ico: "✉", tone: "violet", title: `${plural(unread, "mesaj necitit", "mesaje necitite")}`, sub: "Colaborări", href: "/colaborari?view=chat", act: "Citește" });
   if (supN) todo.push({ ico: "✓", tone: "green", title: `${plural(supN, "răspuns nou", "răspunsuri noi")} de la echipa UVALO`, sub: "Suport tehnic", href: "/suport", act: "Citește" });
   const toSolve = todo.length;
@@ -152,7 +159,7 @@ export async function HomeDash({ db, c }: { db: Db; c: Ctx }) {
   /* ---------- activity ---------- */
   const feed = [
     ...notifs.slice(0, 8).map((n) => ({ at: n.at, who: n.who ?? "Cineva", text: `${n.text.charAt(0).toLowerCase()}${n.text.slice(1)} · ${short(n.address).split(",")[0]}`, href: `/inspectii/${n.insp}` })),
-    ...(cs?.notifs ?? []).slice(0, 8).map((n) => ({ at: n.created_at, who: "", text: n.text, href: "/colaborari" })),
+    ...(cs?.notifs ?? []).slice(0, 8).map((n) => ({ at: n.created_at, who: "", text: n.text, href: collabHref(n.go as { view?: string; conv?: string; hl?: string }) })),
     ...recent.slice(0, 2).map((r) => ({ at: r.at, who: "", text: `Ai localizat ${r.nr} ${r.uat}`, href: r.href })),
   ].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 5);
 
@@ -269,7 +276,7 @@ export async function HomeDash({ db, c }: { db: Db; c: Ctx }) {
                           <span className="hdAv" aria-hidden="true">{p.author.init}</span>
                           <span className="hbRowTxt">
                             <b>{p.title || `${p.prop} · ${p.city}`}</b>
-                            <small><span>{p.kind === "inspectie" ? "Inspecție" : "Raport + inspecție"}{p.due ? ` · ${new Date(`${p.due}T12:00:00Z`).toLocaleDateString("ro-RO", { day: "numeric", month: "short" })}` : ""} · {p.budget == null ? "onorariu de stabilit" : `${nf(p.budget)} lei`}{p.dist != null ? ` · ${p.dist < 4 ? "în localitate" : `${Math.round(p.dist)} km de tine`}` : ""}</span></small>
+                            <small><span>{p.kind === "inspectie" ? "Inspecție" : "Raport + inspecție"}{p.due ? ` · ${new Date(`${p.due}T12:00:00Z`).toLocaleDateString("ro-RO", { day: "numeric", month: "short" })}` : ""} · {p.budget == null ? "onorariu de stabilit" : `${nf(p.budget)} lei`}{p.dist != null ? ` · ${p.dist < 3 ? "în localitatea ta" : `${Math.round(p.dist)} km de baza ta`}` : ""}</span></small>
                           </span>
                           <span className="hbBtn line sm">Detalii</span>
                         </a>
@@ -284,7 +291,7 @@ export async function HomeDash({ db, c }: { db: Db; c: Ctx }) {
                     </div>
                   )}
                   {myPost && (
-                    <a className="hbRow" href="/colaborari?view=mine">
+                    <a className="hbRow" href={`/colaborari?view=mine&post=${myPost.id}`}>
                       <span className="hdAv" style={{ background: "#F3EEE3", color: "#4A4A4A" }} aria-hidden="true">Eu</span>
                       <span className="hbRowTxt"><b>Anunțul tău · {myPost.title || `${myPost.prop}, ${myPost.city}`}</b><small><span>{myPost.status === "inlucru" ? "în lucru" : `activ ${ago(myPost.created_at).replace("acum ", "de ")}`} · {plural(myPost.requests.length, "cerere de detalii", "cereri de detalii")}</span></small></span>
                       <span className="hbBtn line sm">Vezi</span>

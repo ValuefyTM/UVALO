@@ -6,6 +6,7 @@ import { now, uuid } from "./db";
 import { audit } from "./auth";
 import { esc, layout, sendEmail } from "./email";
 import { origin } from "./site";
+import { notifyUser } from "./webpush";
 import type { Ctx } from "./access";
 
 type Row = { id: string; a_id: string; b_id: string; by_id: string; status: string; a_auto: number; b_auto: number; created_at: string; decided_at: string | null; ended_at: string | null };
@@ -83,6 +84,11 @@ async function mail(to: string, subject: string, title: string, body: string) {
   }).catch(() => {});
 }
 
+/** The same news on the phone (the inspection app), when the colleague has notifications on; opens the app's account screen. */
+async function push(db: D1Database, userId: string, title: string, body: string) {
+  await notifyUser(db, userId, { title, body, url: "/?peers=1", tag: `peer-${userId}` }).catch(() => 0);
+}
+
 /** Everything about colleague links, one entry point: `{ action: invite | accept | decline | cancel | end | auto, ... }`. */
 export async function peerAction(db: D1Database, c: Ctx, b: Record<string, unknown>): Promise<{ error: string } | { ok: true }> {
   const action = String(b.action ?? "");
@@ -109,6 +115,7 @@ export async function peerAction(db: D1Database, c: Ctx, b: Record<string, unkno
     await mail(u.email, `${name} vrea să fiți colegi asociați în UVALO`, `Invitație de la ${name}`,
       P(`<b>${esc(name)}</b>${me.anevar_no ? ` (legitimație ANEVAR ${esc(me.anevar_no)})` : ""} te invită să fiți <b>colegi asociați</b> în modulul Inspecții.`) +
       P("Odată asociați, fiecare îl poate alege pe celălalt la „Cine face inspecția”: inspecția ajunge pe telefonul colegului, iar fișa, pozele și actele vin înapoi la cine a pregătit-o. Tu decizi dacă primești inspecțiile direct sau ca solicitare pe care o accepți. Asocierea se poate încheia oricând."));
+    await push(db, u.id, "Invitație: colegi asociați", `${name} vrea să fiți colegi asociați: vă puteți da inspecții unul altuia. Acceptă din aplicație.`);
     return { ok: true };
   }
 
@@ -126,6 +133,7 @@ export async function peerAction(db: D1Database, c: Ctx, b: Record<string, unkno
     await audit(db, me.id, `peer.${action}`, "user", otherId, other.email);
     if (action === "accept") await mail(other.email, `${myName} a acceptat: sunteți colegi asociați`, `${myName} este acum colegul tău asociat`,
       P(`<b>${esc(myName)}</b> a acceptat invitația. Îl poți alege la „Cine face inspecția” când pregătești o inspecție; o primește pe telefon.`));
+    if (action === "accept") await push(db, otherId, "Sunteți colegi asociați", `${myName} a acceptat invitația: îl poți alege la „Cine face inspecția”.`);
     return { ok: true };
   }
   if (action === "cancel") {

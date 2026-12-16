@@ -2,6 +2,7 @@ import { api } from "@/lib/api";
 import { origin } from "@/lib/site";
 import { myAssigned, phoneCollab, phoneFirms, phoneInfo, phoneNotifs, usableTemplates } from "@/lib/insp";
 import { surveyFor } from "@/lib/survey";
+import { myPeers } from "@/lib/peers";
 
 /** Phone app: who is signed in (profile, activity, this phone), the inspections they have to do, the sheets for a new one. */
 export async function GET() {
@@ -15,6 +16,12 @@ export async function GET() {
     : [[], null, [], [], [], []];
   // whether the account has a signature (the image itself is read on demand, GET /api/account/signature)
   const sig = await db.prepare("SELECT signature IS NOT NULL AS s FROM users WHERE id = ?").bind(u.id).first<{ s: number }>();
+  const collabOn = c.modules.includes("colaborari");
+  // the badge on the Colaborări tab (the in-app notifications not read yet) and the colleague invitations waiting for my answer
+  const [collabNew, peers] = await Promise.all([
+    collabOn ? db.prepare("SELECT COUNT(*) AS n FROM collab_notifs WHERE user_id = ? AND read_at IS NULL").bind(u.id).first<{ n: number }>().then((r) => r?.n ?? 0).catch(() => 0) : 0,
+    allowed && (u.anevar_no || c.super) ? myPeers(db, u.id).catch(() => []) : [],
+  ]);
   return Response.json({
     user: {
       id: u.id, name: u.name || u.email, email: u.email, avatar: !!u.has_avatar, anevar_no: u.anevar_no, county: u.county, phone: u.phone, has_sig: !!sig?.s,
@@ -24,7 +31,9 @@ export async function GET() {
     },
     allowed, items, info, notifs, collab, firms,
     // Colaborări in the phone tab (same module and mode as on the web) and the web address for what stays on the web (profile, zones)
-    collabOn: c.modules.includes("colaborari"), locOn: c.modules.includes("localizare"), app: await origin(),
+    collabOn, collabNew, locOn: c.modules.includes("localizare"), app: await origin(),
+    // "Colegi asociați": the invitations received, accepted or declined from the app (Acasă)
+    peerInvites: peers.filter((p) => p.status === "invited" && !p.byMe).map((p) => ({ id: p.id, user: p.user, created_at: p.created_at })),
     templates: tpls.map((t) => ({ id: t.id, name: t.name, prop_type: t.prop_type })),
     // the feedback questionnaire, mandatory once (the same as on the web); null = nothing to answer
     survey: await surveyFor(db, c).catch(() => null),

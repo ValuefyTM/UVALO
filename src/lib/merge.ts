@@ -107,6 +107,11 @@ export async function mergeUsers(db: D1Database, by: User, keepId: string, fromI
     move("UPDATE collab_convs SET peer_id = ? WHERE peer_id = ?"),
     move("UPDATE collab_messages SET user_id = ? WHERE user_id = ?"),
     move("UPDATE collab_notifs SET user_id = ? WHERE user_id = ?"),
+    // „văzut de N colegi” (one row per person and post) and the notes at the end of a job (given and received)
+    move("UPDATE OR IGNORE collab_views SET user_id = ? WHERE user_id = ?"),
+    db.prepare("DELETE FROM collab_views WHERE user_id = ?").bind(fromId),
+    move("UPDATE collab_reviews SET by_id = ? WHERE by_id = ?"),
+    move("UPDATE collab_reviews SET user_id = ? WHERE user_id = ?"),
     // the newsletter: on if either account had agreed (the most recent choice date kept)
     db.prepare(`UPDATE users SET newsletter = MAX(newsletter, (SELECT newsletter FROM users WHERE id = ?)),
       newsletter_at = NULLIF(MAX(COALESCE(newsletter_at, ''), COALESCE((SELECT newsletter_at FROM users WHERE id = ?), '')), '') WHERE id = ?`).bind(fromId, fromId, keepId),
@@ -198,6 +203,8 @@ export async function deleteUser(db: D1Database, by: User, id: string) {
       OR post_id IN (SELECT id FROM collab_posts WHERE user_id = ?1))`).bind(id),
     db.prepare("DELETE FROM collab_convs WHERE author_id = ?1 OR peer_id = ?1 OR post_id IN (SELECT id FROM collab_posts WHERE user_id = ?1)").bind(id),
     db.prepare("DELETE FROM collab_requests WHERE user_id = ?1 OR post_id IN (SELECT id FROM collab_posts WHERE user_id = ?1)").bind(id),
+    db.prepare("DELETE FROM collab_views WHERE user_id = ?1 OR post_id IN (SELECT id FROM collab_posts WHERE user_id = ?1)").bind(id),
+    db.prepare("DELETE FROM collab_reviews WHERE by_id = ?1 OR user_id = ?1 OR post_id IN (SELECT id FROM collab_posts WHERE user_id = ?1)").bind(id),
     one("UPDATE collab_posts SET chosen_id = NULL WHERE chosen_id = ?"),
     one("DELETE FROM collab_notifs WHERE user_id = ?"),
     one("DELETE FROM collab_posts WHERE user_id = ?"),

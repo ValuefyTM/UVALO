@@ -1,28 +1,39 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { CollabState, Person, Profile } from "@/lib/collab";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import type { CollabState, Person, Profile, colleagueProfile } from "@/lib/collab";
 import { NotifyButton } from "./NotifyButton";
 import { CollabArt } from "./CollabArt";
 import { Referral } from "./Referral";
-import { COUNTIES, KINDS, POST_SPECS, PROPS, SKILL_SUGGESTIONS, YEARS, type CollabMode, type Kind } from "@/lib/collab-shared";
+import {
+  byNeed, COUNTIES, daysTo, distText, dueInfo, givenName, inZoneOf, KINDS, km, kmText, openMine, POST_SPECS, PROPS, RATINGS, SEATS, SKILL_SUGGESTIONS, todayRo, YEARS, zoneSummary,
+  type CollabMode, type Kind, type Rating, type ZoneLike,
+} from "@/lib/collab-shared";
 import { nr } from "@/lib/plural";
 
 type State = CollabState & { mode: CollabMode };
 type FeedPost = State["feed"][number];
+type MinePost = State["mine"][number];
+type MyReq = State["myRequests"][number];
+type Conv = State["convs"][number];
+type Colleague = NonNullable<Awaited<ReturnType<typeof colleagueProfile>>>;
 export type View = "feed" | "mine" | "chat" | "settings";
+type MineTab = "posts" | "req" | "done";
 /** `?insp=<id>`: the composer starts from an inspection I prepared (the post is tied to it; the chosen colleague gets it on the phone). */
 export type Prefill = { inspection_id: string; note: string; city: string; county: string; prop: string; prop_type: string };
 
 /* ---------- small helpers ---------- */
 
-async function call(body: Record<string, unknown>) {
+type Res = Record<string, unknown> & { error?: string };
+async function call(body: Record<string, unknown>): Promise<Res> {
   const r = await fetch("/api/colaborari", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
-  const d = ((await r?.json().catch(() => ({}))) ?? {}) as Record<string, unknown> & { error?: string };
-  if (!r?.ok) return { error: d.error || "Nu am putut salva. Verifică conexiunea și încearcă din nou." } as Record<string, unknown> & { error: string };
+  const d = ((await r?.json().catch(() => ({}))) ?? {}) as Res;
+  if (!r?.ok) return { error: d.error || "Nu am putut salva. Verifică conexiunea și încearcă din nou." };
   return d;
 }
 
+const TZ = "Europe/Bucharest";
 function ago(iso: string) {
   const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
   if (m < 1) return "chiar acum";
@@ -34,27 +45,79 @@ function ago(iso: string) {
 }
 /** Relative time; the server and the browser render it a few seconds apart, so a different minute is not an error. */
 const Ago = ({ iso }: { iso: string }) => <span suppressHydrationWarning>{ago(iso)}</span>;
-const hhmm = (iso: string) => new Date(iso).toLocaleString("ro-RO", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Bucharest" });
-const dayMonth = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString("ro-RO", { day: "numeric", month: "short" });
+const T = ({ children }: { children: ReactNode }) => <span suppressHydrationWarning>{children}</span>;
+const roDay = (iso: string) => new Date(iso).toLocaleDateString("en-CA", { timeZone: TZ });
+const hm = (iso: string) => new Date(iso).toLocaleTimeString("ro-RO", { hour: "2-digit", minute: "2-digit", timeZone: TZ });
+const dm = (d: string) => new Date(`${d.slice(0, 10)}T12:00:00Z`).toLocaleDateString("ro-RO", { day: "numeric", month: "short", timeZone: "UTC" });
+/** "azi, 09:34" · "ieri, 09:10" · "8 dec., 14:20" */
+function when(iso: string) {
+  const x = daysTo(roDay(iso));
+  return `${x === 0 ? "azi" : x === -1 ? "ieri" : dm(roDay(iso))}, ${hm(iso)}`;
+}
+/** The time in the conversation list: "09:41" today, "ieri", "8 dec.". */
+function stamp(iso: string) {
+  const x = daysTo(roDay(iso));
+  return x === 0 ? hm(iso) : x === -1 ? "ieri" : dm(roDay(iso));
+}
+const dayLabel = (day: string) => { const x = daysTo(day); return x === 0 ? "Azi" : x === -1 ? "Ieri" : dm(day); };
+/** "Marți, 17 dec. · 10:00" */
+function slotLabel(date: string, time: string) {
+  const d = new Date(`${date}T12:00:00Z`).toLocaleDateString("ro-RO", { weekday: "long", day: "numeric", month: "short", timeZone: "UTC" });
+  return `${d.charAt(0).toUpperCase()}${d.slice(1)} · ${time}`;
+}
 /** "Lugoj, Timiș", or just "Arad" when the town and the county share the name. */
 const where = (p: { city: string; county: string }) => (p.city.trim().toLowerCase() === p.county.toLowerCase() ? p.city : `${p.city}, ${p.county}`);
-const distLabel = (d: number | null) => (d == null ? null : d < 4 ? "în localitate" : `≈ ${Math.round(d)} km`);
-const todayIso = () => new Date().toLocaleDateString("en-CA", { timeZone: "Europe/Bucharest" });
+const lei = (n: number) => `${n.toLocaleString("ro-RO")} lei`;
+const first = givenName;
+const jobsText = (n?: number) => (n ? nr(n, "lucrare finalizată", "lucrări finalizate") : "prima lucrare");
+/** Under the name: "EPI, EBM · leg. 16880 · 4 lucrări finalizate". */
+const authorLine = (p: Person) => [p.specs, p.legit ? `leg. ${p.legit}` : null, jobsText(p.jobs)].filter(Boolean).join(" · ");
+const short = (t: string, n = 90) => (t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t);
+const size = (b: number) => (b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1).replace(".", ",")} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
+const maps = (q: { text?: string; lat?: number | null; lng?: number | null }) =>
+  q.lat != null && q.lng != null ? `https://www.google.com/maps/search/?api=1&query=${q.lat},${q.lng}` : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q.text ?? "")}`;
 
-function dueChip(due: string | null) {
-  if (!due) return { label: "Fără termen", hot: false };
-  const n = Math.round((new Date(`${due}T12:00:00Z`).getTime() - new Date(`${todayIso()}T12:00:00Z`).getTime()) / 864e5);
-  if (n <= 3) return { label: n < 0 ? `Termen depășit (${dayMonth(due)})` : n === 0 ? "Termen azi" : n === 1 ? "Termen mâine" : `Termen în ${n} zile`, hot: true };
-  return { label: `Termen ${dayMonth(due)}`, hot: false };
-}
-const fee = (b: number | null) => (b == null ? { k: "Onorariu", v: "de stabilit", none: true } : { k: "Buget", v: `${b.toLocaleString("ro-RO")} lei`, none: false });
-
-function Av({ p, size = 36, square = false }: { p: Pick<Person, "id" | "init" | "avatar">; size?: number; square?: boolean }) {
-  const style = { width: size, height: size, borderRadius: square ? 9 : 999, fontSize: size < 30 ? 10 : 12 };
+function Av({ p, size = 36 }: { p: Pick<Person, "id" | "init" | "avatar">; size?: number }) {
+  const style = { width: size, height: size, borderRadius: 999, fontSize: size < 30 ? 10 : size > 40 ? 14 : 12 };
   // eslint-disable-next-line @next/next/no-img-element
   return p.avatar ? <img className="cbAv" src={`/api/avatar/${p.id}`} alt="" style={style} /> : <span className="cbAv" style={style} aria-hidden="true">{p.init}</span>;
 }
-const KindTag = ({ k }: { k: Kind }) => <span className={`cbTag cbTag-${k}`}>{k === "inspectie" ? "INSPECȚIE" : "RAPORT + INSPECȚIE"}</span>;
+const Kind = ({ k, light = false }: { k: Kind; light?: boolean }) => <span className={`cbKind${light ? " light" : ""}`}>{KINDS[k]}</span>;
+const Dot = () => <i className="cbDot" aria-hidden="true" />;
+/** A fact after a dot: the dot and the fact wrap together, so a line never ends in a dot. */
+const F = ({ children }: { children: ReactNode }) => <span className="cbF"><Dot /><span>{children}</span></span>;
+const Bell = () => <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" /></svg>;
+const Caret = () => <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="m6 9 6 6 6-6" /></svg>;
+const Check = () => <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="m5 12 5 5L20 7" /></svg>;
+function useEscape(fn: () => void) {
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => { if (e.key === "Escape") fn(); };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [fn]);
+}
+
+/** "Văzut de N colegi": the posts that were on screen, sent a few at a time (the server counts each colleague once). */
+const seenSent = new Set<string>();
+function useSeen(ids: string) {
+  useEffect(() => {
+    if (typeof IntersectionObserver === "undefined" || !ids) return;
+    const pending = new Set<string>();
+    const flush = () => {
+      if (!pending.size) return;
+      const list = [...pending];
+      pending.clear();
+      list.forEach((id) => seenSent.add(id));
+      fetch("/api/colaborari", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "seen", ids: list }), keepalive: true }).catch(() => {});
+    };
+    const io = new IntersectionObserver((es) => {
+      for (const e of es) { const id = (e.target as HTMLElement).dataset.seen; if (e.isIntersecting && id && !seenSent.has(id)) pending.add(id); }
+    }, { threshold: 0.6 });
+    document.querySelectorAll<HTMLElement>("[data-seen]").forEach((el) => io.observe(el));
+    const t = setInterval(flush, 4000);
+    return () => { io.disconnect(); clearInterval(t); flush(); };
+  }, [ids]);
+}
 
 /* ---------- the module ---------- */
 
@@ -63,14 +126,21 @@ export function Colaborari({ initial, firmsAsked = false, post, start, startConv
 }) {
   const [s, setS] = useState(initial);
   const [view, setView] = useState<View>(start ?? "feed"); // ?view= from the home page
-  const [zone, setZone] = useState<"colegi" | "firme">("colegi");
-  const [mineTab, setMineTab] = useState<"posts" | "req">("posts");
+  // ?view=mine&post=<id> (from the home page, a notification or an email): my post — or the post I asked about — in its sub-tab
+  const startMine = start === "mine" && post ? (initial.mine.find((p) => p.id === post) ? (initial.mine.find((p) => p.id === post)!.status === "finalizat" ? "done" : "posts")
+    : initial.myRequests.some((r) => r.post.id === post) ? "req" : "posts") : "posts";
+  const [mineTab, setMineTab] = useState<MineTab>(startMine);
+  const [mineHl, setMineHl] = useState<string | null>(start === "mine" && post && startMine !== "req" ? post : null);
   const [conv, setConv] = useState<string | null>(startConv ?? initial.convs[0]?.id ?? null);
-  const [hl, setHl] = useState<string | null>(post ?? null); // ?post= (link from the email) highlights that post
+  const [hl, setHl] = useState<string | null>(start === "mine" ? null : post ?? null); // ?post= (link from the email) highlights that post
   const [toast, setToast] = useState<ReactNode>("");
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [colleague, setColleague] = useState<string | null>(null);
   const [composeOpen, setComposeOpen] = useState(compose);
+  // the header actions (bell, profile, publish) sit in the page header, next to the title
+  const [head, setHead] = useState<HTMLElement | null | undefined>(undefined);
+  useEffect(() => { setHead(document.getElementById("cbHead")); }, []);
 
   const reload = useCallback(async () => {
     const r = await fetch("/api/colaborari", { cache: "no-store" }).catch(() => null);
@@ -84,56 +154,59 @@ export function Colaborari({ initial, firmsAsked = false, post, start, startConv
   const go = (g: { view?: string; conv?: string; hl?: string; tab?: string }) => {
     setNotifOpen(false);
     if (g.view === "chat") { setView("chat"); if (g.conv) setConv(g.conv); }
-    else if (g.view === "mine") { setView("mine"); setMineTab(g.tab === "req" ? "req" : "posts"); }
-    else { setView("feed"); setZone("colegi"); setHl(g.hl ?? null); }
+    else if (g.view === "mine") { setView("mine"); setMineTab(g.tab === "req" ? "req" : g.tab === "done" ? "done" : "posts"); setMineHl(g.hl ?? null); }
+    else { setView("feed"); setHl(g.hl ?? null); }
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
-  const flash = (m: ReactNode) => { setToast(m); setTimeout(() => setToast((t) => (t === m ? "" : t)), 8000); };
+  const flash = useCallback((m: ReactNode) => { setToast(m); setTimeout(() => setToast((t) => (t === m ? "" : t)), 8000); }, []);
+  const openChat = (id: string) => { setConv(id); setView("chat"); window.scrollTo({ top: 0 }); };
 
   const unreadMsg = s.convs.reduce((n, c) => n + c.unread, 0);
   const newReqs = s.mine.reduce((n, p) => n + p.requests.filter((r) => r.status === "nou").length, 0);
-  const unreadNotifs = s.notifs.filter((n) => !n.read).length;
+  const inZoneCount = s.feed.filter((p) => p.inZone && !p.own && !p.myRequest).length;
 
   if (!s.profile) return (
     <>
       {s.mode !== "on" && <TestStrip mode={s.mode} />}
-      <Setup s={s} onDone={async (m) => { await reload(); flash(m); }} />
+      <Setup s={s} onDone={async (m, v) => { await reload(); if (v) setView(v); flash(m); }} />
     </>
   );
 
-  const tabs: [View, string, number][] = [["feed", "Anunțuri", 0], ["mine", "Anunțurile mele", newReqs], ["chat", "Mesaje", unreadMsg], ["settings", "Zone de acoperire", 0]];
+  const actions = (
+    <HeadActions s={s} notifOpen={notifOpen} setNotifOpen={setNotifOpen}
+      onNotif={async (n) => { go(n.go as never); if (!n.read) { await call({ action: "read", id: n.id }); reload(); } }}
+      onReadAll={async () => { await call({ action: "read" }); reload(); }} onZones={() => { setView("settings"); setNotifOpen(false); }}
+      onProfile={() => setProfileOpen(true)} onPublish={() => setComposeOpen(true)} />
+  );
+  const tabs: [View, string, number, boolean][] = [["feed", "Anunțuri", inZoneCount, true], ["mine", "Anunțurile mele", newReqs, false], ["chat", "Mesaje", unreadMsg, false], ["settings", "Zone de acoperire", 0, false]];
   return (
     <div className="cb">
+      {head ? createPortal(actions, head) : head === null ? actions : null}
       {s.mode !== "on" && <TestStrip mode={s.mode} />}
       <div className="cbBar">
         <nav className="cbTabs" aria-label="Colaborări">
-          {tabs.map(([v, l, n]) => (
+          {tabs.map(([v, l, n, gold]) => (
             <button key={v} type="button" className="cbTab" aria-current={view === v ? "page" : undefined} onClick={() => { setView(v); setNotifOpen(false); }}>
-              {l}{n > 0 && <span className="cbBadge">{n}</span>}
+              {l}{n > 0 && <span className={`cbBadge${gold ? " gold" : ""}`}>{n}</span>}
             </button>
           ))}
         </nav>
-        <div className="cbBarRight">
-          <div className="cbNotifWrap">
-            <button type="button" className="cbTab cbIconTab" aria-label="Notificări" aria-expanded={notifOpen} onClick={() => setNotifOpen(!notifOpen)}>
-              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" /></svg>
-              <span className="cbLbl">Notificări</span>{unreadNotifs > 0 && <span className="cbBadge">{unreadNotifs}</span>}
-            </button>
-            {notifOpen && <Notifs s={s} onGo={async (n) => { go(n.go as never); if (!n.read) { await call({ action: "read", id: n.id }); reload(); } }} onReadAll={async () => { await call({ action: "read" }); reload(); }} onZones={() => { setView("settings"); setNotifOpen(false); }} />}
-          </div>
-          <button type="button" className="cbTab cbIconTab" aria-label="Profilul meu" onClick={() => setProfileOpen(true)}><Av p={s.me} size={22} /><span className="cbLbl">Profilul meu</span></button>
-          <button type="button" className="btn btnNavy btnSm cbPublish" onClick={() => { setView("feed"); setZone("colegi"); setComposeOpen(true); window.scrollTo({ top: 0, behavior: "smooth" }); }}>+ Publică anunț</button>
-        </div>
+        <FirmsSoon asked={firmsAsked} />
       </div>
       <RecommendSplash activated={s.activated} />
       {toast && <div className="cbToast" role="status"><span>{toast}</span><button type="button" className="linkBtn" onClick={() => setToast("")}>Închide</button></div>}
 
-      {view === "feed" && <Feed s={s} firmsAsked={firmsAsked} zone={zone} setZone={setZone} hl={hl} composeOpen={composeOpen} setComposeOpen={setComposeOpen} reload={reload} flash={flash}
-        toMine={() => go({ view: "mine" })} toSettings={() => setView("settings")} prefill={prefill} />}
-      {view === "mine" && <Mine s={s} tab={mineTab} setTab={setMineTab} reload={reload} flash={flash} openChat={(id) => { setConv(id); setView("chat"); }} />}
-      {view === "chat" && <Chat s={s} active={conv} setActive={setConv} reload={reload} flash={flash} />}
+      {view === "feed" && <Feed s={s} hl={hl} reload={reload} flash={flash} openChat={openChat} toSettings={() => setView("settings")}
+        toMine={(tab, id) => { setView("mine"); setMineTab(tab); setMineHl(id ?? null); }} publish={() => setComposeOpen(true)} />}
+      {view === "mine" && <Mine s={s} tab={mineTab} setTab={setMineTab} hl={mineHl} reload={reload} flash={flash} openChat={openChat} openProfile={setColleague} />}
+      {view === "chat" && <Chat s={s} active={conv} setActive={setConv} reload={reload} flash={flash} openProfile={setColleague}
+        toPost={(c) => (c.role === "author" ? (setView("mine"), setMineTab(c.post.status === "finalizat" ? "done" : "posts"), setMineHl(c.post.id))
+          : c.post.status === "active" ? (setView("feed"), setHl(c.post.id)) : (setView("mine"), setMineTab("req"), setMineHl(null)))} />}
       {view === "settings" && <Zones s={s} onSaved={async (m) => { await reload(); flash(m); }} toFeed={() => setView("feed")} />}
       {profileOpen && <ProfileModal s={s} onClose={() => setProfileOpen(false)} onSaved={async () => { setProfileOpen(false); await reload(); flash("Profilul a fost salvat."); }} />}
+      {colleague && <ColleagueModal uid={colleague} onClose={() => setColleague(null)} flash={flash} onChange={reload} />}
+      {composeOpen && <ComposeModal s={s} prefill={prefill} onClose={() => setComposeOpen(false)}
+        onDone={async (m) => { setComposeOpen(false); await reload(); setView("feed"); flash(m); }} />}
     </div>
   );
 }
@@ -143,6 +216,57 @@ function TestStrip({ mode }: { mode: CollabMode }) {
     <div className="cbTest" role="note">
       <b>{mode === "test" ? "Mod test" : "Dezactivat pentru utilizatori"}</b>
       <span>{mode === "test" ? "Colaborările sunt deschise doar unui grup de test. Anunțurile, cererile și mesajele de acum se pot șterge de administratori." : "Doar administratorii UVALO văd modulul. Datele introduse acum sunt date de test."}</span>
+    </div>
+  );
+}
+
+/** Bell, "Profilul meu" and the only gold action of the header: "+ Publică anunț". */
+function HeadActions({ s, notifOpen, setNotifOpen, onNotif, onReadAll, onZones, onProfile, onPublish }: {
+  s: State; notifOpen: boolean; setNotifOpen: (b: boolean) => void; onNotif: (n: State["notifs"][number]) => void; onReadAll: () => void; onZones: () => void;
+  onProfile: () => void; onPublish: () => void;
+}) {
+  const unread = s.notifs.filter((n) => !n.read).length;
+  const wrap = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!notifOpen) return;
+    const k = (e: MouseEvent) => { if (wrap.current && !wrap.current.contains(e.target as Node)) setNotifOpen(false); };
+    document.addEventListener("mousedown", k);
+    return () => document.removeEventListener("mousedown", k);
+  }, [notifOpen, setNotifOpen]);
+  return (
+    <div className="cbHeadActs">
+      <div className="cbNotifWrap" ref={wrap}>
+        <button type="button" className="btn btnGhost cbBell" aria-label={`Notificări${unread ? `, ${unread} noi` : ""}`} aria-expanded={notifOpen} onClick={() => setNotifOpen(!notifOpen)}>
+          <Bell />{unread > 0 && <span className="cbBadge">{unread}</span>}
+        </button>
+        {notifOpen && <Notifs s={s} onGo={onNotif} onReadAll={onReadAll} onZones={onZones} />}
+      </div>
+      <button type="button" className="btn btnGhost cbMeBtn" onClick={onProfile}><Av p={s.me} size={28} /><span className="cbLbl">Profilul meu</span></button>
+      <button type="button" className="btn btnGold" onClick={onPublish}>+ Publică anunț</button>
+    </div>
+  );
+}
+
+/** "De la firme · angajare în curând": a quiet pill instead of a whole card for a function that does not exist yet. */
+function FirmsSoon({ asked }: { asked: boolean }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const k = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener("mousedown", k);
+    return () => document.removeEventListener("mousedown", k);
+  }, [open]);
+  return (
+    <div className="cbSoonWrap" ref={box}>
+      <button type="button" className="cbSoonPill" aria-expanded={open} onClick={() => setOpen(!open)}>De la firme · angajare <b>în curând</b></button>
+      {open && (
+        <div className="cbSoonPop" role="dialog" aria-label="Anunțuri de angajare">
+          <b>Anunțuri de angajare de la firme</b>
+          <p>Angajări și colaborări pe termen lung publicate de firmele de evaluare. Te anunțăm când se deschide.</p>
+          <NotifyButton k="angajare" done={asked} label="Anunță-mă, vreau să postez" />
+        </div>
+      )}
     </div>
   );
 }
@@ -162,208 +286,248 @@ function Notifs({ s, onGo, onReadAll, onZones }: { s: State; onGo: (n: State["no
           </button>
         ))}
       </div>
-      <div className="cbNotifsFoot">Notificările vin în aplicație (și pe email, dacă ai ales) pentru anunțurile din <button type="button" className="linkBtn" onClick={onZones}>zonele tale de acoperire</button>.</div>
+      <div className="cbNotifsFoot">Notificările vin în aplicație, pe email și pe telefon (dacă le-ai pornit) pentru anunțurile din <button type="button" className="linkBtn" onClick={onZones}>zonele tale de acoperire</button>.</div>
     </div>
   );
 }
 
 /* ---------- feed ---------- */
 
-function zoneText(z: Profile) {
-  if (!z.available) return "Nu primești notificări: ai ales „doar mă uit”.";
-  const home = z.county ? (z.zone_mode === "judet" ? `Tot județul ${z.county}` : `${z.city || z.county}, rază de ${z.radius} km`) : "Locație de bază nesetată";
-  const k = z.kinds.map((x) => (x === "inspectie" ? "inspecții" : "rapoarte + inspecție")).join(" și ") || "niciun tip de lucrare";
-  return `${home}${z.extra.length ? ` · plus ${z.extra.join(", ")}` : ""} · ${k}`;
+const kindsText = (z: Profile) => (z.kinds.length === 2 ? "Inspecții și rapoarte + inspecție" : z.kinds[0] === "inspectie" ? "Doar inspecții" : z.kinds[0] === "raport" ? "Doar rapoarte + inspecție" : "Niciun tip de lucrare");
+
+/** A select that looks like a chip ("Tip proprietate ▾"); the native list opens on it. */
+function ChipSelect({ label, value, options, onChange }: { label: string; value: string; options: [string, string][]; onChange: (v: string) => void }) {
+  const cur = options.find(([v]) => v === value);
+  return (
+    <label className={`cbChip cbChipSel${value ? " on" : ""}`}>
+      <span>{value && cur ? cur[1] : label}</span><Caret />
+      <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)}>
+        {options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+      </select>
+    </label>
+  );
 }
 
-function Feed({ s, firmsAsked, zone, setZone, hl, composeOpen, setComposeOpen, reload, flash, toMine, toSettings, prefill }: {
-  s: State; firmsAsked: boolean; zone: "colegi" | "firme"; setZone: (z: "colegi" | "firme") => void; hl: string | null; composeOpen: boolean; setComposeOpen: (b: boolean) => void;
-  reload: () => Promise<void>; flash: (m: ReactNode) => void; toMine: () => void; toSettings: () => void; prefill?: Prefill;
+function Feed({ s, hl, reload, flash, openChat, toSettings, toMine, publish }: {
+  s: State; hl: string | null; reload: () => Promise<void>; flash: (m: ReactNode) => void; openChat: (id: string) => void; toSettings: () => void;
+  toMine: (tab: MineTab, id?: string) => void; publish: () => void;
 }) {
   const z = s.profile!;
   const [scope, setScope] = useState<"zone" | "all">(z.available ? "zone" : "all");
-  const [sort, setSort] = useState<"noi" | "aproape" | "termen">("noi");
-  const [county, setCounty] = useState("");
+  const [kinds, setKinds] = useState<Kind[]>([]);
   const [prop, setProp] = useState("");
   const [spec, setSpec] = useState("");
-  const inZoneCount = s.feed.filter((p) => p.inZone && !p.own).length;
-  const base = s.feed.filter((p) => scope === "all" || p.inZone || p.own);
-  const list = base.filter((p) => (!county || p.county === county) && (!prop || p.prop === prop) && (!spec || p.spec === spec)).sort((a, b) =>
-    sort === "aproape" ? (a.dist ?? 1e9) - (b.dist ?? 1e9) : sort === "termen" ? (a.due ?? "9999").localeCompare(b.due ?? "9999") : b.created_at.localeCompare(a.created_at));
-  useEffect(() => { if (hl) document.getElementById(`p-${hl}`)?.scrollIntoView({ behavior: "smooth", block: "center" }); }, [hl]);
+  const [sort, setSort] = useState("noi");
+  const others = s.feed.filter((p) => !p.own);
+  const list = others.filter((p) => (scope === "all" || p.inZone) && (!kinds.length || kinds.includes(p.kind)) && (!prop || p.prop === prop) && (!spec || p.spec === spec))
+    .sort((a, b) => sort === "aproape" ? (a.dist ?? 1e9) - (b.dist ?? 1e9) : sort === "termen" ? (a.due ?? "9999").localeCompare(b.due ?? "9999") : b.created_at.localeCompare(a.created_at));
+  useEffect(() => { if (hl) setTimeout(() => document.getElementById(`p-${hl}`)?.scrollIntoView({ behavior: "smooth", block: "center" }), 50); }, [hl]);
+  useSeen(list.map((p) => p.id).join(","));
   const uniq = (a: (string | null)[]) => [...new Set(a.filter((x): x is string => !!x))].sort((x, y) => x.localeCompare(y, "ro"));
-  const [filtersOpen, setFiltersOpen] = useState(false);
-  const active = [county, prop, spec, sort !== "noi" ? sort : ""].filter(Boolean).length;
-  const scopeSeg = (
-    <div className="cbSeg">
-      {([["zone", "Zonele mele"], ["all", "Toate zonele"]] as const).map(([v, l]) => <button key={v} type="button" aria-pressed={scope === v} onClick={() => setScope(v)}>{l}</button>)}
-    </div>
-  );
-  const filterControls = (
-    <>
-      <select className="select" aria-label="Ordinea" value={sort} onChange={(e) => setSort(e.target.value as typeof sort)}>
-        <option value="noi">Cele mai noi</option><option value="aproape">Cele mai apropiate</option><option value="termen">Termen cel mai apropiat</option>
-      </select>
-      <small className="cbLabel">FILTRE</small>
-      <select className="select" aria-label="Județul" value={county} onChange={(e) => setCounty(e.target.value)}>
-        <option value="">Toate județele</option>{uniq(base.map((p) => p.county)).map((c) => <option key={c}>{c}</option>)}
-      </select>
-      <select className="select" aria-label="Tipul proprietății" value={prop} onChange={(e) => setProp(e.target.value)}>
-        <option value="">Orice tip de proprietate</option>{uniq(base.map((p) => p.prop)).map((c) => <option key={c}>{c}</option>)}
-      </select>
-      <div className="cbChips">
-        {["", "EPI", "EI", "EBM"].map((v) => <button key={v || "all"} type="button" className="cbChip" aria-pressed={spec === v} onClick={() => setSpec(v)}>{v || "Toate"}</button>)}
-      </div>
-      <span className="cbCount">{nr(list.length, "anunț", "anunțuri")}{active > 0 && <> · <button type="button" className="linkBtn" onClick={() => { setCounty(""); setProp(""); setSpec(""); setSort("noi"); }}>Resetează</button></>}</span>
-    </>
-  );
+  const filtered = !!(kinds.length || prop || spec);
+  const mineActive = openMine(s.mine).slice(0, 2); // those with new requests first
+  const toggleKind = (k: Kind) => setKinds(kinds.includes(k) ? kinds.filter((x) => x !== k) : [...kinds, k]);
 
   return (
     <div className="cbFeed">
-      <div className="cbZoneSwitch" role="group" aria-label="Anunțuri">
-        <button type="button" aria-pressed={zone === "colegi"} onClick={() => setZone("colegi")}>De la colegi <span className="cbSwCount">{inZoneCount}</span></button>
-        <button type="button" aria-pressed={zone === "firme"} onClick={() => setZone("firme")}>De la firme <small>în curând</small></button>
-      </div>
-      <div className="cbZones">
-        <button type="button" className="cbZone" aria-pressed={zone === "colegi"} onClick={() => setZone("colegi")}>
-          <span><small>DE LA COLEGI</small><b>Lucrări ocazionale</b><em>Inspecții și rapoarte + inspecție în zonele tale</em></span><strong>{inZoneCount}</strong>
-        </button>
-        <button type="button" className="cbZone" aria-pressed={zone === "firme"} onClick={() => setZone("firme")}>
-          <span><small>DE LA FIRME</small><b>Angajare</b><em>În curând: anunțuri de angajare de la firme</em></span>
-        </button>
-      </div>
-      {zone === "firme" ? (
-        <div className="cbSoon">
-          <span className="cbSoonTag">ÎN CURÂND</span>
-          <h2>Aici vor fi anunțuri din partea firmelor</h2>
-          <p>Angajări și colaborări pe termen lung publicate de firmele de evaluare. Până atunci, vezi lucrările ocazionale de la colegi.</p>
-          <div className="cbSoonActs">
-            <button type="button" className="btn btnGold" onClick={() => setZone("colegi")}>Vezi lucrările de la colegi →</button>
-            <NotifyButton k="angajare" done={firmsAsked} label="Anunță-mă, vreau să postez" />
-          </div>
-          <small className="cbMuted">Pentru firmele care vor să publice anunțuri de angajare: te anunțăm când se deschide.</small>
+      <div className="cbFilters">
+        <div className="cbChips">
+          <button type="button" className="cbChip" aria-pressed={scope === "zone"} onClick={() => setScope("zone")}>Zonele mele · {zoneSummary(z)}</button>
+          <button type="button" className="cbChip" aria-pressed={scope === "all"} onClick={() => setScope("all")}>Toate zonele</button>
+          <span className="cbSep" aria-hidden="true" />
+          {(Object.keys(KINDS) as Kind[]).map((k) => <button key={k} type="button" className="cbChip" aria-pressed={kinds.includes(k)} onClick={() => toggleKind(k)}>{KINDS[k]}</button>)}
+          <ChipSelect label="Tip proprietate" value={prop} onChange={setProp} options={[["", "Orice proprietate"], ...uniq(others.map((p) => p.prop)).map((x): [string, string] => [x, x])]} />
+          <ChipSelect label="Specializare" value={spec} onChange={setSpec} options={[["", "Orice specializare"], ...uniq(others.map((p) => p.spec)).map((x): [string, string] => [x, x])]} />
+          {filtered && <button type="button" className="linkBtn" onClick={() => { setKinds([]); setProp(""); setSpec(""); }}>Resetează</button>}
         </div>
-      ) : (
-        <>
-          <div className="cbZoneStrip"><small>ZONA TA</small><span>{zoneText(z)}</span><button type="button" className="linkBtn" onClick={toSettings}>Modifică zonele →</button></div>
-          <div className="cbFeedGrid">
-            <div className="cbCol">
-              <div className="cbMobFilters">
-                <div className="cbMobRow">
-                  {scopeSeg}
-                  <button type="button" className="cbTab" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(!filtersOpen)}>
-                    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 6h16M7 12h10M10 18h4" /></svg>
-                    Filtre{active > 0 && <span className="cbBadge">{active}</span>}
-                  </button>
-                </div>
-                {filtersOpen && <div className="cbBox">{filterControls}</div>}
+        <div className="cbChips cbSort">
+          <span className="cbMeta">{nr(list.length, "anunț", "anunțuri")}</span>
+          <ChipSelect label="Cele mai noi" value={sort === "noi" ? "" : sort} onChange={(v) => setSort(v || "noi")} options={[["", "Cele mai noi"], ["aproape", "Cele mai apropiate"], ["termen", "Termen cel mai apropiat"]]} />
+        </div>
+      </div>
+      <div className="cbFeedGrid">
+        <div className="cbCol">
+          {mineActive.map((p) => {
+            const n = p.requests.filter((r) => r.status !== "retras").length, nNew = p.requests.filter((r) => r.status === "nou").length;
+            return (
+              <div key={p.id} className="cbYours">
+                <span className="cbYoursL"><span className="cbEyebrow">Anunțul tău</span><b>{p.title}</b>
+                  <span className="cbMeta">{p.status === "inlucru" ? `În lucru${p.chosen ? ` · ${p.chosen.name}` : ""}` : "Activ"}{p.due ? ` · termen ${dm(p.due)}` : ""}</span></span>
+                <span className="cbYoursR">
+                  {p.status === "active" && <span className="cbYoursN">{n ? <><b>{nr(n, "cerere", "cereri")}</b>{nNew > 0 && <> · <b className="red">{nNew === 1 ? "1 nouă" : `${nNew} noi`}</b></>}</> : "Încă nicio cerere"}</span>}
+                  <button type="button" className="btn btnGhost btnSm" onClick={() => toMine("posts", p.id)}>{p.status === "active" ? "Vezi cererile" : "Vezi anunțul"}</button>
+                </span>
               </div>
-              <Composer s={s} open={composeOpen} setOpen={setComposeOpen} prefill={prefill} onDone={async (m) => { await reload(); setScope("zone"); flash(m); }} />
-              {list.length === 0 && (
-                <div className="cbEmpty">
-                  <b>{scope === "zone" ? (z.available ? "Niciun anunț în zonele tale pentru filtrele alese" : "Nu ai setat o zonă") : "Niciun anunț pentru filtrele alese"}</b>
-                  {scope === "zone" ? <button type="button" className="linkBtn" onClick={() => setScope("all")}>Vezi anunțurile din toate zonele</button>
-                    : (county || prop || spec) && <button type="button" className="linkBtn" onClick={() => { setCounty(""); setProp(""); setSpec(""); }}>Resetează filtrele</button>}
-                </div>
-              )}
-              {list.map((p) => <PostCard key={p.id} p={p} s={s} hl={hl === p.id} outZone={scope === "all" && !p.inZone && !p.own} reload={reload} flash={flash} toMine={toMine} />)}
+            );
+          })}
+          {list.length === 0 && (
+            <div className="cbEmpty">
+              <b>{scope === "zone" ? (z.available ? (filtered ? "Niciun anunț în zonele tale pentru filtrele alese" : "Niciun anunț nou în zonele tale") : "Ai ales „doar mă uit”: nu ai zone setate") : "Niciun anunț pentru filtrele alese"}</b>
+              <span className="cbMuted">{scope === "zone" && !filtered ? "Când un coleg publică o lucrare în zona ta, primești notificare." : ""}</span>
+              {scope === "zone" ? <button type="button" className="linkBtn" onClick={() => setScope("all")}>Vezi anunțurile din toate zonele</button>
+                : filtered && <button type="button" className="linkBtn" onClick={() => { setKinds([]); setProp(""); setSpec(""); }}>Resetează filtrele</button>}
             </div>
-            <aside className="cbSide cbFeedSide">
-              <div className="cbBox">
-                <small className="cbLabel">AFIȘARE</small>
-                {scopeSeg}
-                {filterControls}
-              </div>
-              <div className="cbBox dark">
-                <small className="cbLabel">LOCAȚIA TA DE BAZĂ</small>
-                <b>{[z.address, z.city, z.county].filter(Boolean).join(", ") || "Nesetată"}</b>
-                <span>{z.lat != null ? "Distanțele sunt estimate pe drum de la această adresă." : "Nu am putut localiza adresa: distanțele nu se calculează. Verific-o în Zone de acoperire."}</span>
-              </div>
-            </aside>
+          )}
+          {list.map((p) => <PostCard key={p.id} p={p} s={s} hl={hl === p.id} outZone={!p.inZone} reload={reload} flash={flash} openChat={openChat} />)}
+        </div>
+        <aside className="cbSide">
+          <Summary s={s} toMine={toMine} openChat={openChat} />
+          <div className="cbSideCard">
+            <h2>Zona ta</h2>
+            <ZoneMap z={z} />
+            <div className="cbSideRow"><span>{kindsText(z)}</span><button type="button" className="linkBtn" onClick={toSettings}>Modifică</button></div>
           </div>
-        </>
-      )}
+          <div className="cbSideCard dark">
+            <h2>Ai o lucrare de dat?</h2>
+            <p>Colegii din zonă primesc anunțul în aplicație, pe email și pe telefon.{s.firstReplyHours ? ` Prima cerere vine, de obicei, în ${s.firstReplyHours === 1 ? "o oră" : `${s.firstReplyHours} ore`}.` : ""}</p>
+            <button type="button" className="btn btnGhost btnSm" onClick={publish}>+ Publică anunț</button>
+          </div>
+        </aside>
+      </div>
     </div>
   );
 }
 
-function PostCard({ p, s, hl, outZone, reload, flash, toMine }: { p: FeedPost; s: State; hl: boolean; outZone: boolean; reload: () => Promise<void>; flash: (m: string) => void; toMine: () => void }) {
-  const [composing, setComposing] = useState(false);
+/** "Rezumatul tău": what waits for me, in one place. */
+function Summary({ s, toMine, openChat }: { s: State; toMine: (tab: MineTab, id?: string) => void; openChat: (id: string) => void }) {
+  const newReqs = s.mine.flatMap((p) => p.requests.filter((r) => r.status === "nou").map(() => p.id));
+  const unread = s.convs.filter((c) => c.unread > 0);
+  const nUnread = unread.reduce((n, c) => n + c.unread, 0);
+  const waiting = s.myRequests.filter((r) => r.status === "nou" || r.status === "contactat");
+  return (
+    <div className="cbSideCard">
+      <h2>Rezumatul tău</h2>
+      {newReqs.length > 0 && <div className="cbSideRow"><span><b className="red">{newReqs.length === 1 ? "1 cerere nouă" : `${newReqs.length} cereri noi`}</b> la {new Set(newReqs).size === 1 ? "anunțul tău" : "anunțurile tale"}</span><button type="button" className="linkBtn" onClick={() => toMine("posts", newReqs[0])}>Vezi</button></div>}
+      {nUnread > 0 && <div className="cbSideRow"><span><b>{nr(nUnread, "mesaj necitit", "mesaje necitite")}</b> · {[...new Set(unread.map((c) => c.peer.name))].slice(0, 2).join(", ")}</span><button type="button" className="linkBtn" onClick={() => openChat(unread[0].id)}>Deschide</button></div>}
+      {waiting.length > 0 && <div className="cbSideRow"><span><b>{waiting.length === 1 ? "1 cerere trimisă" : `${waiting.length} cereri trimise`}</b> · {waiting.some((r) => r.status === "contactat") ? "în discuție" : "așteaptă răspuns"}</span><button type="button" className="linkBtn" onClick={() => toMine("req")}>Detalii</button></div>}
+      {!newReqs.length && !nUnread && !waiting.length && <div className="cbSideRow"><span className="cbMuted">Nimic nou. Cererile și mesajele noi apar aici.</span></div>}
+    </div>
+  );
+}
+
+/** A small drawing of the zone: the base with its radius, plus the extra counties. */
+function ZoneMap({ z }: { z: Pick<Profile, "available" | "zone_mode" | "radius" | "city" | "county" | "extra"> }) {
+  const d = Math.round(48 + (Math.min(150, Math.max(10, z.radius)) - 10) * (84 / 140));
+  return (
+    <div className={`cbZoneMap${z.zone_mode === "judet" ? " all" : ""}`} aria-hidden="true">
+      {z.available ? (
+        <>
+          {z.zone_mode === "judet" ? <i className="cbZoneArea" /> : <i className="cbZoneDisc" style={{ width: d, height: d }} />}
+          <i className="cbZonePin" />
+          <span className="cbZoneLab">{z.zone_mode === "judet" ? `Tot județul ${z.county ?? ""}` : `${z.city || z.county || "Bază nesetată"} · ${z.radius} km`}</span>
+          {z.extra.length > 0 && <span className="cbZoneExtra">+ {z.extra.join(", ")}, tot județul</span>}
+        </>
+      ) : <span className="cbZoneLab">Doar mă uit · fără notificări</span>}
+    </div>
+  );
+}
+
+function PostCard({ p, s, hl, outZone, reload, flash, openChat }: {
+  p: FeedPost; s: State; hl: boolean; outZone: boolean; reload: () => Promise<void>; flash: (m: ReactNode) => void; openChat: (id: string) => void;
+}) {
+  const z = s.profile!;
+  const req = s.myRequests.find((r) => r.post.id === p.id) ?? null;
+  const conv = req?.conv_id ? s.convs.find((c) => c.id === req.conv_id) ?? null : null;
+  const contacted = (p.myRequest === "contactat" || p.myRequest === "ales") && !!conv;
+  const due = dueInfo(p.due);
+  const [mode, setMode] = useState<"" | "out" | "apply">("");
   const [askAvail, setAskAvail] = useState(false);
-  const [warnOut, setWarnOut] = useState(false);
-  const [msg, setMsg] = useState("");
+  const [more, setMore] = useState(false);
+  const [clamped, setClamped] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const d = dueChip(p.due), f = fee(p.budget), z = s.profile!;
-  const send = async () => {
-    setBusy(true); setError("");
-    const r = await call({ action: "request", post_id: p.id, msg });
-    setBusy(false);
-    if (r.error) return setError(r.error);
-    setComposing(false); await reload(); flash("Cererea a fost trimisă. Autorul îți vede profilul și te contactează în Mesaje.");
-  };
-  // outside the zones: ask first, and offer to add the county to the zones (then notifications come from there too)
+  const note = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => { const el = note.current; if (el) setClamped(el.scrollHeight > el.clientHeight + 2); }, [p.note]);
+  const want = () => (!z.available ? setAskAvail(true) : outZone ? setMode("out") : setMode("apply"));
+  // outside the zones: one line in the card, and the county can be added to the zones from there
   const addCounty = async () => {
     setBusy(true); setError("");
     const r = await call({ action: "profile", extra: [...new Set([...(z.extra ?? []), p.county])] });
     setBusy(false);
     if (r.error) return setError(r.error);
-    setWarnOut(false); setComposing(true); await reload(); flash(`Județul ${p.county} a fost adăugat în zonele tale. Primești notificări și de acolo.`);
+    setMode("apply"); await reload(); flash(`Județul ${p.county} a fost adăugat în zonele tale. Primești notificări și de acolo.`);
   };
   return (
-    <article id={`p-${p.id}`} className={`cbPost${hl ? " hl" : ""}`}>
-      <div className="cbPostHead">
-        <Av p={p.author} />
-        <span className="cbWho"><b>{p.author.name}</b><small>{p.author.sub ? `${p.author.sub} · ` : ""}<Ago iso={p.created_at} /></small></span>
-        {outZone && <span className="cbOut" title="Pentru anunțurile din afara zonelor tale nu primești notificări">În afara zonei</span>}
-        <KindTag k={p.kind} />
+    <article id={`p-${p.id}`} data-seen={p.id} className={`cbPost${hl ? " hl" : ""}${contacted ? " ok" : ""}`}>
+      <div className="cbPTop">
+        <span className="cbPTopL"><Kind k={p.kind} /><span className="cbMeta"><Ago iso={p.created_at} /></span>{outZone && <span className="cbOutTag" title="Pentru anunțurile din afara zonelor tale nu primești notificări">În afara zonei</span>}</span>
+        {contacted ? <span className="cbOkTag"><Check />Autorul te-a contactat</span> : due.tone ? <span className={`cbUrg ${due.tone}`}>{due.label}</span> : <span className="cbMeta">{due.label}</span>}
       </div>
-      <div className="cbPostBody"><h3>{p.title}</h3><p>{p.note}</p></div>
-      <div className="cbFacts">
-        <span className="cbLoc">{where(p)}{distLabel(p.dist) && <em>{distLabel(p.dist)}</em>}</span>
-        {p.prop && <span className="cbFact">{p.prop}</span>}
-        {p.spec && <span className="cbFact">{p.spec}</span>}
-        <span className={`cbFact${d.hot ? " hot" : ""}`}><b>{d.label}</b></span>
-        <span className="cbFact line">{f.k}: <b className={f.none ? "muted" : ""}>{f.v}</b></span>
+      <h3 className="cbPTitle">{p.title}</h3>
+      <div className="cbPFacts">
+        <span><b>{where(p)}</b>{distText(p.dist) ? ` · ${distText(p.dist)}` : ""}</span>
+        {(p.prop || p.spec) && <F>{[p.prop, p.spec].filter(Boolean).join(" · ")}</F>}
+        <F>{p.budget ? <>Buget <b>{lei(p.budget)}</b></> : <>Onorariu <b>de stabilit</b></>}</F>
+        {contacted && p.due && <F>{due.label}</F>}
       </div>
-      <div className="cbPostFoot">
-        <span className="cbMuted">{p.requests === 0 ? "Nimeni nu a cerut încă detalii" : p.requests === 1 ? "1 coleg a cerut detalii" : `${nr(p.requests, "coleg", "colegi")} au cerut detalii`}</span>
-        {p.own ? (
-          <span className="cbOwn"><span className="cbMuted">Postarea ta</span><button type="button" className="btn btnGhost btnSm" onClick={toMine}>Vezi cererile →</button></span>
-        ) : p.myRequest ? (
-          <span className="cbDone"><b>✓ {p.myRequest === "contactat" || p.myRequest === "ales" ? "Autorul te-a contactat" : "Detalii cerute"}</b><small>{p.myRequest === "nou" ? "Autorul te va contacta" : "vezi Mesaje"}</small></span>
-        ) : !composing && (
-          !warnOut && <button type="button" className="btn btnGold btnSm" onClick={() => (!z.available ? setAskAvail(true) : outZone ? setWarnOut(true) : setComposing(true))}>Vreau detalii</button>
-        )}
-      </div>
-      {warnOut && !composing && (
-        <div className="cbWarnOut" role="alertdialog" aria-labelledby={`wo-${p.id}`}>
-          <b id={`wo-${p.id}`}>Ești sigur că vrei să ceri detalii?</b>
-          <p>În zonele tale nu ai selectat acoperire în județul <b>{p.county}</b>. Pentru anunțurile din afara zonelor nu primești notificări.</p>
-          {error && <div role="alert" className="error">{error}</div>}
-          <div className="cbWarnActs">
-            <button type="button" className="linkBtn" onClick={() => setWarnOut(false)}>Anulează</button>
-            <button type="button" className="btn btnGhost btnSm" disabled={busy} onClick={addCounty}>{busy ? "Se salvează…" : `Adaugă județul ${p.county} în zone`}</button>
-            <button type="button" className="btn btnGold btnSm" onClick={() => { setWarnOut(false); setComposing(true); }}>Da, cer detalii</button>
-          </div>
+      {!contacted && <p ref={note} className={`cbPNote${more ? " open" : ""}`}>{p.note}</p>}
+      {mode === "out" && (
+        <div className="cbOutLine">
+          <span>{p.county} nu e în zonele tale. Ceri detalii oricum?</span>
+          {error && <span role="alert" className="error">{error}</span>}
+          <span className="cbOutActs">
+            <button type="button" className="btn btnGhost btnSm" disabled={busy} onClick={addCounty}>{busy ? "Se salvează…" : `Adaug ${p.county}`}</button>
+            <button type="button" className="btn btnGold btnSm" onClick={() => setMode("apply")}>Cer detalii oricum</button>
+          </span>
         </div>
       )}
-      {askAvail && <AvailModal s={s} onClose={() => setAskAvail(false)} onDone={async () => { setAskAvail(false); await reload(); setComposing(true); flash("Ești disponibil pentru colaborări. Acum poți cere detalii."); }} />}
-      {composing && (
-        <div className="cbApply">
-          <ProfilePreview s={s} z={z} />
-          <label className="field">Mesaj către autor <small>(opțional)</small>
-            <textarea className="textarea" rows={2} value={msg} maxLength={1000} onChange={(e) => setMsg(e.target.value)} placeholder="De ce te interesează lucrarea, când poți face inspecția…" />
-          </label>
-          {error && <div role="alert" className="error">{error}</div>}
-          <div className="cbApplyFoot">
-            <span className="cbMuted">Autorul îți primește profilul și mesajul, apoi te contactează în Mesaje. Datele de contact apar după ce începe conversația.</span>
-            <button type="button" className="linkBtn" onClick={() => setComposing(false)}>Anulează</button>
-            <button type="button" className="btn btnNavy btnSm" disabled={busy} onClick={send}>{busy ? "Se trimite…" : "Trimite cererea"}</button>
-          </div>
-        </div>
-      )}
+      {askAvail && <AvailModal s={s} onClose={() => setAskAvail(false)} onDone={async () => { setAskAvail(false); await reload(); setMode("apply"); flash("Ești disponibil pentru colaborări. Acum poți cere detalii."); }} />}
+      {mode === "apply" && <Apply s={s} p={p} onCancel={() => setMode("")} onSent={async () => { setMode(""); await reload(); flash("Cererea a fost trimisă. Autorul îți vede profilul și te contactează în Mesaje."); }} />}
+      <div className="cbPFoot">
+        <span className="cbPWho"><Av p={p.author} size={28} />
+          <span><b>{p.author.name}</b><small>{contacted && conv?.last ? <>Ultimul mesaj: „{short(conv.last.body)}” · <Ago iso={conv.last_at} /></> : authorLine(p.author)}</small></span>
+        </span>
+        <span className="cbPActs">
+          {!contacted && (clamped || more) && <button type="button" className="linkBtn" onClick={() => setMore(!more)}>{more ? "mai puțin" : "mai mult"}</button>}
+          {contacted ? <button type="button" className="btn btnGhost btnSm" onClick={() => openChat(conv!.id)}>Deschide mesajul</button>
+            : p.myRequest === "nou" || p.myRequest === "contactat" ? <span className="cbAsked"><Check />Ai cerut detalii · autorul îți răspunde în Mesaje</span>
+            : p.myRequest === "respins" ? <span className="cbMeta">Autorul a închis cererea ta</span>
+            : mode === "" && <button type="button" className="btn btnGold btnSm" onClick={want}>Vreau detalii</button>}
+        </span>
+      </div>
     </article>
+  );
+}
+
+/**
+ * The request: the message for the author and, at the first request, the experience and a phrase about me (the profile is
+ * completed when it is used, not at the first opening).
+ */
+function Apply({ s, p, onCancel, onSent }: { s: State; p: FeedPost; onCancel: () => void; onSent: () => Promise<void> }) {
+  const z = s.profile!;
+  const [msg, setMsg] = useState("");
+  const [years, setYears] = useState(z.years ?? "");
+  const [about, setAbout] = useState("");
+  const askYears = !z.years, askAbout = !z.about;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const send = async () => {
+    if (askYears && !years) return setError("Alege experiența ta în evaluare: autorul compară colegii care cer detalii.");
+    setBusy(true); setError("");
+    const r = await call({ action: "request", post_id: p.id, msg, ...(askYears ? { years } : {}), ...(askAbout && about.trim() ? { about } : {}) });
+    setBusy(false);
+    if (r.error) return setError(r.error);
+    await onSent();
+  };
+  return (
+    <div className="cbApply">
+      <ProfilePreview s={s} z={z} years={years} about={askAbout ? about : z.about} />
+      {(askYears || askAbout) && (
+        <div className="cbGrid2">
+          {askYears && <label className="field">Experiența ta în evaluare<select className="select" value={years} onChange={(e) => setYears(e.target.value)}><option value="">Alege…</option>{YEARS.map((y) => <option key={y}>{y}</option>)}</select></label>}
+          {askAbout && <label className="field">O frază despre tine <small>(opțional)</small><input className="input" value={about} maxLength={300} onChange={(e) => setAbout(e.target.value)} placeholder="ex. Inspecții rezidențiale în Timiș, rapoarte pentru bănci" /></label>}
+        </div>
+      )}
+      <label className="field">Mesaj pentru autor <small>(opțional)</small>
+        <textarea className="textarea" rows={2} value={msg} maxLength={1000} onChange={(e) => setMsg(e.target.value)} placeholder="Când poți face inspecția, de ce te interesează lucrarea…" />
+      </label>
+      {error && <div role="alert" className="error">{error}</div>}
+      <div className="cbApplyFoot">
+        <span className="cbMuted">Telefonul și emailul apar după ce autorul deschide conversația.{askYears || askAbout ? " Experiența și fraza rămân în profilul tău." : ""}</span>
+        <button type="button" className="linkBtn" onClick={onCancel}>Anulează</button>
+        <button type="button" className="btn btnGold btnSm" disabled={busy} onClick={send}>{busy ? "Se trimite…" : "Trimite cererea"}</button>
+      </div>
+    </div>
   );
 }
 
@@ -372,11 +536,7 @@ function AvailModal({ s, onClose, onDone }: { s: State; onClose: () => void; onD
   const [f, setF] = useZoneForm(s);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
-  }, [onClose]);
+  useEscape(onClose);
   const save = async () => {
     if (!f.city.trim()) return setError("Scrie localitatea de bază, ca să-ți calculăm zona.");
     setBusy(true); setError("");
@@ -388,20 +548,17 @@ function AvailModal({ s, onClose, onDone }: { s: State; onClose: () => void; onD
   return (
     <div className="cbModal" role="dialog" aria-modal="true" aria-labelledby="cbAvailT" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="cbModalBox" style={{ maxWidth: 620 }}>
-        <div className="cbModalHead"><span className="cbWho"><b id="cbAvailT">Activează-ți disponibilitatea</b><small>Ca să ceri detalii la un anunț, trebuie să fii disponibil pentru colaborări și să ai o zonă de lucru.</small></span><button type="button" className="cbX" aria-label="Închide" onClick={onClose}>×</button></div>
+        <div className="cbModalHead"><span className="cbWho"><b id="cbAvailT">Activează-ți disponibilitatea</b><small>Ca să ceri detalii, ai nevoie de o zonă de lucru: de aici se calculează distanțele.</small></span><button type="button" className="cbX" aria-label="Închide" onClick={onClose}>×</button></div>
         <div className="cbModalBody">
-          <p className="cbNote">La prima deschidere ai ales „Deocamdată doar mă uit”. Setează-ți zona: de aici se calculează distanțele, iar notificările pentru lucrările noi din zonă le primești în aplicație.</p>
-          <div className="cbGrid3">
-            <label className="field">Adresă de bază <small>(opțional)</small><input className="input" value={f.address} maxLength={160} onChange={(e) => setF({ ...f, address: e.target.value })} placeholder="ex. Str. Paris 12" /></label>
-            <label className="field">Localitate<input className="input" value={f.city} maxLength={80} onChange={(e) => setF({ ...f, city: e.target.value })} placeholder="ex. Timișoara" /></label>
+          <div className="cbGrid2">
+            <label className="field">Localitatea de bază<input className="input" value={f.city} maxLength={80} onChange={(e) => setF({ ...f, city: e.target.value })} placeholder="ex. Timișoara" /></label>
             <label className="field">Județ<select className="select" value={f.county} onChange={(e) => setF({ ...f, county: e.target.value, extra: f.extra.filter((x) => x !== e.target.value) })}>{COUNTIES.map((c) => <option key={c}>{c}</option>)}</select></label>
           </div>
           <div className="cbSeg">
-            <button type="button" aria-pressed={f.zone_mode === "raza"} onClick={() => setF({ ...f, zone_mode: "raza" })}>Rază în jurul adresei</button>
+            <button type="button" aria-pressed={f.zone_mode === "raza"} onClick={() => setF({ ...f, zone_mode: "raza" })}>Rază în jurul localității</button>
             <button type="button" aria-pressed={f.zone_mode === "judet"} onClick={() => setF({ ...f, zone_mode: "judet" })}>Tot județul {f.county}</button>
           </div>
           {f.zone_mode === "raza" && <Radius value={f.radius} onChange={(v) => setF({ ...f, radius: v })} />}
-          <div className="field">Alte județe <small>(opțional)</small><ExtraCounties home={f.county} value={f.extra} onChange={(extra) => setF({ ...f, extra })} /></div>
         </div>
         <div className="cbModalFoot">
           <span className={error ? "error" : "cbMuted"}>{error || "Le poți schimba oricând din „Zone de acoperire”."}</span>
@@ -413,91 +570,85 @@ function AvailModal({ s, onClose, onDone }: { s: State; onClose: () => void; onD
   );
 }
 
-function ProfilePreview({ s, z }: { s: State; z: Profile }) {
+/** "Așa te văd colegii când ceri detalii". */
+function ProfilePreview({ s, z, years, about }: { s: State; z: Profile; years?: string | null; about?: string | null }) {
+  const y = years ?? z.years;
   return (
     <div className="cbPreview">
-      <div className="cbPreviewHead"><small className="cbLabel">PROFILUL TRIMIS</small><small className="cbMuted">se modifică din Profilul meu</small></div>
-      <div className="cbPreviewWho"><Av p={s.me} size={34} /><span><b>{s.me.name}{s.me.anevar ? ` · ANEVAR ${s.me.anevar}` : ""}</b><small>{["Titular ANEVAR", s.me.specs.join(", "), z.years ? `${z.years} experiență` : null].filter(Boolean).join(" · ")}</small></span></div>
+      <div className="cbPreviewHead"><small className="cbLabel">AȘA TE VĂD COLEGII</small><small className="cbMuted">se modifică din Profilul meu</small></div>
+      <div className="cbPreviewWho"><Av p={s.me} size={34} /><span><b>{s.me.name}</b><small>{[s.me.specs.join(", "), s.me.anevar ? `leg. ANEVAR ${s.me.anevar}` : null, s.me.county, y ? `${y} experiență` : null, jobsText(s.me.jobs)].filter(Boolean).join(" · ")}</small></span></div>
+      {about && <small className="cbMuted">„{about}”</small>}
       {z.skills.length > 0 && <div className="cbChips">{z.skills.slice(0, 8).map((k) => <span key={k} className="cbSkill">{k}</span>)}</div>}
     </div>
   );
 }
 
-function Composer({ s, open, setOpen, onDone, prefill }: { s: State; open: boolean; setOpen: (b: boolean) => void; onDone: (m: ReactNode) => Promise<void>; prefill?: Prefill }) {
+/* ---------- publishing (a button, then a window) ---------- */
+
+function ComposeModal({ s, prefill, onClose, onDone }: { s: State; prefill?: Prefill; onClose: () => void; onDone: (m: ReactNode) => Promise<void> }) {
   const blank = (p?: Prefill) => ({ note: p?.note ?? "", kind: (p ? "inspectie" : "") as Kind | "", title: "", city: p?.city || (s.profile?.city ?? ""), county: p?.county || (s.profile?.county ?? s.me.county ?? ""),
     prop: p?.prop ?? "", spec: "EPI", due: "", budget: "", tbd: true, inspection_id: p?.inspection_id ?? null });
   const [f, setF] = useState(() => blank(prefill));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  useEscape(onClose);
   const ok = f.note.trim().length >= 10 && f.kind && f.city.trim() && f.county;
-  const hint = f.note.trim().length < 10 ? "Descrie lucrarea: proprietatea, accesul, ce trebuie făcut." : !f.kind ? "Alege tipul anunțului." : !f.city.trim() || !f.county ? "Alege localitatea și județul, ca anunțul să ajungă la colegii din zonă." : "Gata de publicat. Colegii din zonă primesc notificare în aplicație.";
+  const hint = !f.kind ? "Alege tipul anunțului." : f.note.trim().length < 10 ? "Descrie lucrarea: proprietatea, accesul, ce trebuie făcut." : !f.city.trim() || !f.county ? "Alege localitatea și județul, ca anunțul să ajungă la colegii din zonă." : "Gata de publicat. Colegii din zonă primesc notificare în aplicație, pe email și pe telefon.";
   const publish = async () => {
-    if (!ok) { setOpen(true); setError(hint); return; }
+    if (!ok) return setError(hint);
     setBusy(true); setError("");
     const r = await call({ action: "post", ...f, budget: f.tbd ? null : f.budget, due: f.due || null });
     setBusy(false);
     if (r.error) return setError(r.error);
-    const n = Number(r.notified) || 0;
-    const tied = f.inspection_id;
-    setF(blank()); setOpen(false);
+    const n = Number(r.notified) || 0, tied = f.inspection_id;
     await onDone(<>Anunțul a fost publicat{tied ? " și legat de inspecția ta" : ""}. {n === 0 ? "Deocamdată niciun coleg nu are zona aici." : n === 1 ? "Un coleg din zonă a primit notificare." : `${n} colegi din zonă au primit notificare.`}
       {tied && <> Când alegi un coleg, inspecția îi ajunge pe telefon. <a href={`/inspectii/${tied}`}>Inspecția →</a></>}</>);
   };
   return (
-    <div className={`cbCompose${open ? " open" : ""}`}>
-      {f.inspection_id && (
-        <div className="cbInspTie">
-          <b>Anunț pentru inspecția pregătită{prefill?.prop_type ? ` · ${prefill.prop_type}` : ""}</b>
-          <small>Colegul pe care îl alegi primește inspecția pe telefon, cu adresa și contactul din pregătire. În anunț nu pune adresa exactă.</small>
-          <button type="button" className="linkBtn" onClick={() => setF({ ...f, inspection_id: null })}>Fără legătura cu inspecția</button>
-        </div>
-      )}
-      <div className="cbComposeTop">
-        <Av p={s.me} />
-        <textarea className="cbComposeText" aria-label="Descrierea lucrării" rows={open ? 4 : 1} value={f.note} maxLength={2000} onFocus={() => setOpen(true)} onChange={(e) => setF({ ...f, note: e.target.value })}
-          placeholder="Scrie de ce ai nevoie: proprietatea, accesul, ce trebuie făcut…" />
-      </div>
-      <div className="cbComposeRow">
-        {(Object.keys(KINDS) as Kind[]).map((k) => <button key={k} type="button" className="cbChip" aria-pressed={f.kind === k} onClick={() => { setF({ ...f, kind: k }); setOpen(true); }}>{KINDS[k]}</button>)}
-        <span style={{ flex: 1 }} />
-        {!open && <button type="button" className="linkBtn" onClick={() => setOpen(true)}>+ Detalii lucrare</button>}
-        <button type="button" className="btn btnGold btnSm" disabled={busy} onClick={publish}>{busy ? "Se publică…" : "Publică"}</button>
-      </div>
-      {open && (
-        <>
+    <div className="cbModal" role="dialog" aria-modal="true" aria-labelledby="cbComposeT" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="cbModalBox" style={{ maxWidth: 720 }}>
+        <div className="cbModalHead"><Av p={s.me} size={36} /><span className="cbWho"><b id="cbComposeT">Publică un anunț</b><small>Colegii din zona lucrării primesc notificare. În anunț nu pune adresa exactă și datele de contact.</small></span><button type="button" className="cbX" aria-label="Închide" onClick={onClose}>×</button></div>
+        <div className="cbModalBody">
+          {f.inspection_id && (
+            <div className="cbInspTie">
+              <b>Anunț pentru inspecția pregătită{prefill?.prop_type ? ` · ${prefill.prop_type}` : ""}</b>
+              <small>Colegul pe care îl alegi primește inspecția pe telefon, cu adresa și contactul din pregătire.</small>
+              <button type="button" className="linkBtn" onClick={() => setF({ ...f, inspection_id: null })}>Fără legătura cu inspecția</button>
+            </div>
+          )}
+          <div className="cbChips">{(Object.keys(KINDS) as Kind[]).map((k) => <button key={k} type="button" className="cbChip" aria-pressed={f.kind === k} onClick={() => setF({ ...f, kind: k })}>{KINDS[k]}</button>)}</div>
+          <label className="field">Descrierea lucrării<textarea className="textarea" rows={4} value={f.note} maxLength={2000} onChange={(e) => setF({ ...f, note: e.target.value })} placeholder="Proprietatea, accesul, ce trebuie făcut, când e disponibil proprietarul…" /></label>
           <div className="cbComposeGrid">
             <label className="field cbWide">Titlu <small>(opțional; implicit tipul proprietății și localitatea)</small><input className="input" value={f.title} maxLength={120} onChange={(e) => setF({ ...f, title: e.target.value })} placeholder="ex. Apartament 3 camere, bloc 1985" /></label>
             <label className="field">Localitate<input className="input" value={f.city} maxLength={80} onChange={(e) => setF({ ...f, city: e.target.value })} placeholder="ex. Lugoj" /></label>
             <label className="field">Județ<select className="select" value={f.county} onChange={(e) => setF({ ...f, county: e.target.value })}><option value="">Alege…</option>{COUNTIES.map((c) => <option key={c}>{c}</option>)}</select></label>
             <label className="field">Tip proprietate<select className="select" value={f.prop} onChange={(e) => setF({ ...f, prop: e.target.value })}><option value="">Alege…</option>{PROPS.map((c) => <option key={c}>{c}</option>)}</select></label>
             <label className="field">Specializare<select className="select" value={f.spec} onChange={(e) => setF({ ...f, spec: e.target.value })}>{POST_SPECS.map((c) => <option key={c}>{c}</option>)}</select></label>
-            <label className="field">Termen<input className="input" type="date" min={todayIso()} value={f.due} onChange={(e) => setF({ ...f, due: e.target.value })} /></label>
+            <label className="field">Termen<input className="input" type="date" min={todayRo()} value={f.due} onChange={(e) => setF({ ...f, due: e.target.value })} /></label>
             <div className="field">Onorariu
               {!f.tbd && <input className="input" inputMode="numeric" aria-label="Buget în lei" value={f.budget} onChange={(e) => setF({ ...f, budget: e.target.value.replace(/\D/g, "").slice(0, 7) })} placeholder="Buget, ex. 300 (lei)" />}
               <label className="check"><input type="checkbox" checked={f.tbd} onChange={(e) => setF({ ...f, tbd: e.target.checked })} />De stabilit</label>
             </div>
           </div>
-          <div className="cbComposeFoot"><span className={error ? "error" : "cbMuted"}>{error || hint}</span><button type="button" className="linkBtn" onClick={() => setOpen(false)}>Ascunde detaliile</button></div>
-        </>
-      )}
+        </div>
+        <div className="cbModalFoot">
+          <span className={error ? "error" : "cbMuted"}>{error || hint}</span>
+          <button type="button" className="linkBtn" onClick={onClose}>Renunță</button>
+          <button type="button" className="btn btnGold btnSm" disabled={busy} onClick={publish}>{busy ? "Se publică…" : "Publică anunțul"}</button>
+        </div>
+      </div>
     </div>
   );
 }
 
-/* ---------- my posts and my requests ---------- */
-
-type MinePost = State["mine"][number];
+/* ---------- my posts, my requests, finished ---------- */
 
 /** "Editează": the author changes the post; those who asked for details are told in the app. */
 function EditPost({ p, onClose, onDone }: { p: MinePost; onClose: () => void; onDone: (m: string) => Promise<void> }) {
   const [f, setF] = useState({ note: p.note, kind: p.kind as Kind, title: p.title, city: p.city, county: p.county, prop: p.prop ?? "", spec: p.spec ?? "EPI", due: p.due ?? "", budget: p.budget ? String(p.budget) : "", tbd: !p.budget });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
-  }, [onClose]);
+  useEscape(onClose);
   const save = async () => {
     setBusy(true); setError("");
     const r = await call({ action: "edit", post_id: p.id, ...f, budget: f.tbd ? null : f.budget, due: f.due || null });
@@ -511,11 +662,9 @@ function EditPost({ p, onClose, onDone }: { p: MinePost; onClose: () => void; on
       <div className="cbModalBox" style={{ maxWidth: 680 }}>
         <div className="cbModalHead"><span className="cbWho"><b id="cbEditT">Editează anunțul</b><small>{p.requests.length ? "Colegii care au cerut detalii primesc o notificare că anunțul s-a schimbat." : "Modificările apar imediat în feed."}</small></span><button type="button" className="cbX" aria-label="Închide" onClick={onClose}>×</button></div>
         <div className="cbModalBody">
-          <div className="cbComposeRow" style={{ padding: 0 }}>
-            {(Object.keys(KINDS) as Kind[]).map((k) => <button key={k} type="button" className="cbChip" aria-pressed={f.kind === k} onClick={() => setF({ ...f, kind: k })}>{KINDS[k]}</button>)}
-          </div>
-          <label className="field">Descriere<textarea className="input" rows={5} style={{ minHeight: 110, resize: "vertical" }} maxLength={2000} value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} /></label>
-          <div className="cbComposeGrid cbEditGrid">
+          <div className="cbChips">{(Object.keys(KINDS) as Kind[]).map((k) => <button key={k} type="button" className="cbChip" aria-pressed={f.kind === k} onClick={() => setF({ ...f, kind: k })}>{KINDS[k]}</button>)}</div>
+          <label className="field">Descriere<textarea className="textarea" rows={5} maxLength={2000} value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} /></label>
+          <div className="cbComposeGrid">
             <label className="field cbWide">Titlu<input className="input" value={f.title} maxLength={120} onChange={(e) => setF({ ...f, title: e.target.value })} /></label>
             <label className="field">Localitate<input className="input" value={f.city} maxLength={80} onChange={(e) => setF({ ...f, city: e.target.value })} /></label>
             <label className="field">Județ<select className="select" value={f.county} onChange={(e) => setF({ ...f, county: e.target.value })}>{COUNTIES.map((c) => <option key={c}>{c}</option>)}</select></label>
@@ -538,195 +687,628 @@ function EditPost({ p, onClose, onDone }: { p: MinePost; onClose: () => void; on
   );
 }
 
-const REQ_ST: Record<string, [string, string]> = { nou: ["Nou", "new"], contactat: ["În discuție", ""], ales: ["Ales", "ok"] };
+const REQ_ST: Record<string, [string, string]> = { nou: ["Nou", "new"], contactat: ["În discuție", "ok"], ales: ["Ales", "ok"], respins: ["Nu de data asta", ""], inchis: ["Închisă", ""] };
 
 /** After "Alege pentru lucrare": the inspection behind the post went to the colleague's phone (or was created from the post). */
-const pickedMsg = (name: string, r: Record<string, unknown>) => (
-  <>L-ai ales pe {name}. Lucrarea e „În lucru”.{r.inspection_id
+const pickedMsg = (name: string, r: Res) => (
+  <>L-ai ales pe {name}. Lucrarea e „În lucru”; ceilalți colegi au primit răspunsul.{r.inspection_id
     ? <> Inspecția i-a ajuns pe telefon; verifică adresa și contactul în <a href={`/inspectii/${String(r.inspection_id)}`}>fișa inspecției →</a></>
-    : " O arhivezi când vrei."}</>
+    : " Când e gata, o marchezi finalizată."}</>
 );
 
-function Mine({ s, tab, setTab, reload, flash, openChat }: { s: State; tab: "posts" | "req"; setTab: (t: "posts" | "req") => void; reload: () => Promise<void>; flash: (m: ReactNode) => void; openChat: (id: string) => void }) {
+/** Publicat → În discuție · N cereri → Atribuit → Finalizat. */
+function Steps({ p }: { p: MinePost }) {
+  const n = p.requests.length;
+  const at = p.status === "finalizat" ? 3 : p.chosen_id ? 2 : n ? 1 : 0;
+  const labels = ["Publicat", at === 1 ? `În discuție · ${nr(n, "cerere", "cereri")}` : "În discuție", "Atribuit", "Finalizat"];
+  return (
+    <div className="cbSteps" aria-label="Starea lucrării">
+      {labels.map((l, i) => (
+        <span key={l} className="cbStepWrap">
+          {i > 0 && <i className="cbStepSep" aria-hidden="true" />}
+          <span className={`cbStepI${i < at || (i === 3 && at === 3) ? " done" : i === at ? " now" : ""}`} aria-current={i === at ? "step" : undefined}><i />{l}</span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** "Cum a mers cu X?": three answers and an optional phrase; the bad one reaches only the UVALO team. */
+function ReviewBox({ name, busy, onCancel, onSubmit, submitLabel, skip }: {
+  name: string; busy: boolean; onCancel?: () => void; onSubmit: (rating: Rating | "", note: string) => void; submitLabel: string; skip?: boolean;
+}) {
+  const [rating, setRating] = useState<Rating | "">("");
+  const [note, setNote] = useState("");
+  return (
+    <div className="cbReview">
+      <b>Cum a mers cu {first(name)}?</b>
+      <div className="cbChips">{(Object.keys(RATINGS) as Rating[]).map((k) => <button key={k} type="button" className={`cbRate ${k}`} aria-pressed={rating === k} onClick={() => setRating(k)}>{RATINGS[k]}</button>)}</div>
+      {rating !== "bad" && <label className="field">O frază pentru colegi <small>(opțional)</small><input className="input" value={note} maxLength={300} onChange={(e) => setNote(e.target.value)} placeholder="ex. Punctual, poze bune, raport la timp." /></label>}
+      {rating === "bad" && <label className="field">Ce s-a întâmplat? <small>(o citește doar echipa UVALO)</small><input className="input" value={note} maxLength={300} onChange={(e) => setNote(e.target.value)} /></label>}
+      <small className="cbMuted">Nota apare agregat pe profilul colegului („5 lucrări · 4 recomandări”), niciodată ca text public negativ. „Au fost probleme” ajunge doar la echipa UVALO.</small>
+      <div className="cbActs">
+        {onCancel && <button type="button" className="linkBtn" onClick={onCancel}>Anulează</button>}
+        {skip && <button type="button" className="linkBtn" disabled={busy} onClick={() => onSubmit("", "")}>Fără notă</button>}
+        <button type="button" className="btn btnGold btnSm" disabled={busy || (!rating && !skip)} onClick={() => onSubmit(rating, note)}>{busy ? "Se salvează…" : submitLabel}</button>
+      </div>
+    </div>
+  );
+}
+
+function Mine({ s, tab, setTab, hl, reload, flash, openChat, openProfile }: {
+  s: State; tab: MineTab; setTab: (t: MineTab) => void; hl: string | null; reload: () => Promise<void>; flash: (m: ReactNode) => void; openChat: (id: string) => void; openProfile: (uid: string) => void;
+}) {
   const [busy, setBusy] = useState("");
   const [editing, setEditing] = useState<MinePost | null>(null);
-  const act = async (key: string, body: Record<string, unknown>, done?: (r: Record<string, unknown>) => void | Promise<void>) => {
+  const act = useCallback(async (key: string, body: Record<string, unknown>, done?: (r: Res) => void | Promise<void>) => {
     setBusy(key);
     const r = await call(body);
     setBusy("");
-    if (r.error) return flash(r.error);
+    if (r.error) { flash(r.error); return false; }
     await reload();
     await done?.(r);
-  };
+    return true;
+  }, [flash, reload]);
+  useEffect(() => { if (hl) setTimeout(() => document.getElementById(`m-${hl}`)?.scrollIntoView({ behavior: "smooth", block: "start" }), 60); }, [hl, tab]);
+  const posts = byNeed(s.mine.filter((p) => p.status !== "finalizat"));
+  const done = s.mine.filter((p) => p.status === "finalizat");
+  const open = s.myRequests.filter((r) => r.status === "nou" || r.status === "contactat" || r.status === "ales");
   return (
     <div className="cbPage">
       {editing && <EditPost p={editing} onClose={() => setEditing(null)} onDone={async (m) => { setEditing(null); await reload(); flash(m); }} />}
-      <div className="cbSeg big" role="tablist">
-        <button type="button" role="tab" aria-selected={tab === "posts"} onClick={() => setTab("posts")}>Postările mele · {s.mine.length}</button>
-        <button type="button" role="tab" aria-selected={tab === "req"} onClick={() => setTab("req")}>Detalii cerute · {s.myRequests.length}</button>
+      <div className="cbTabs cbSubTabs" role="tablist">
+        <button type="button" role="tab" className="cbTab sm" aria-selected={tab === "posts"} onClick={() => setTab("posts")}>Postările mele · {posts.length}</button>
+        <button type="button" role="tab" className="cbTab sm" aria-selected={tab === "req"} onClick={() => setTab("req")}>Detalii cerute · {s.myRequests.length}</button>
+        <button type="button" role="tab" className="cbTab sm" aria-selected={tab === "done"} onClick={() => setTab("done")}>Finalizate · {done.length + s.doneForOthers.length}</button>
       </div>
       {tab === "posts" && (
-        <>
-          {s.mine.length === 0 && <div className="cbEmpty"><b>Nu ai publicat încă niciun anunț</b><span className="cbMuted">Din „+ Publică anunț” ceri ajutor la o inspecție sau predai o lucrare.</span></div>}
-          {s.mine.map((p) => {
-            const st = p.status === "archived" ? ["Arhivat", ""] : p.status === "inlucru" ? ["În lucru · scos din feed", "ok"] : ["Activ", "acc"];
-            const nNew = p.requests.filter((r) => r.status === "nou").length;
-            return (
-              <article key={p.id} className="cbMine">
-                <div className="cbMineHead">
-                  <div className="cbMineTop"><KindTag k={p.kind} /><span className="cbMuted">Publicat <Ago iso={p.created_at} /></span><span className={`cbSt ${st[1]}`}>{st[0]}</span></div>
-                  <h3>{p.title}</h3>
-                  <div className="cbFacts"><span className="cbLoc">{where(p)}</span>{p.prop && <span className="cbFact">{p.prop}</span>}{p.spec && <span className="cbFact">{p.spec}</span>}<span className="cbFact">{dueChip(p.due).label}</span><span className="cbFact">{fee(p.budget).k} {fee(p.budget).v}</span>
-                    {p.inspection_id && <a className="cbFact cbFactLink" href={`/inspectii/${p.inspection_id}`} title="Inspecția din spatele anunțului">Inspecția →</a>}</div>
-                </div>
-                <div className="cbMineSub">
-                  <small className="cbLabel">{p.requests.length === 1 ? "1 COLEG A CERUT DETALII" : `${p.requests.length} COLEGI AU CERUT DETALII`}{nNew ? ` · ${nNew} NOI` : ""}</small>
-                  <span className="cbMineActs">
-                    <button type="button" className="linkBtn" disabled={!!busy} onClick={() => setEditing(p)}>Editează</button>
-                    <button type="button" className="linkBtn" disabled={!!busy} onClick={() => act(`st-${p.id}`, { action: "status", post_id: p.id, archive: p.status !== "archived" }, () => flash(p.status === "archived" ? "Anunțul a fost restaurat." : "Anunțul a fost arhivat."))}>
-                      {p.status === "archived" ? "Restaurează" : "Arhivează"}
-                    </button>
-                    <button type="button" className="linkBtn danger" disabled={!!busy} onClick={() => {
-                      const n = p.requests.length;
-                      const q = `Ștergi anunțul „${p.title}”?\n\nDispare din feed și din „Postările mele”.${n ? ` ${n === 1 ? "Colegul care a cerut detalii va fi anunțat" : `Cei ${n} colegi care au cerut detalii vor fi anunțați`}; conversațiile rămân.` : ""}\nȘtergerea nu se poate anula. Dacă vrei doar să-l scoți din feed, folosește „Arhivează”.`;
-                      if (confirm(q)) act(`del-${p.id}`, { action: "delete", post_id: p.id }, () => flash("Anunțul a fost șters."));
-                    }}>Șterge</button>
-                  </span>
-                </div>
-                <div className="cbReqs">
-                  {p.requests.length === 0 && <p className="cbEmptySmall">Încă nu a cerut nimeni detalii.</p>}
-                  {p.requests.map((r) => {
-                    const [l, cls] = REQ_ST[r.status] ?? [r.status, ""];
-                    return (
-                      <div key={r.id} className={`cbReq${r.status === "nou" ? " new" : ""}`}>
-                        <Av p={r.user} />
-                        <div className="cbReqText">
-                          <div className="cbReqName"><b>{r.user.name}</b><small>{r.user.sub} · <Ago iso={r.created_at} /></small><span className={`cbSt ${cls}`}>{l}</span></div>
-                          {(r.base || r.dist != null) && <span className="cbReqMeta">{r.base ? `Bază: ${r.base}` : ""}{r.dist != null ? `${r.base ? " · " : ""}${distLabel(r.dist)} de proprietate` : ""}{r.years ? ` · ${r.years} experiență` : ""}</span>}
-                          {r.skills.length > 0 && <div className="cbChips">{r.skills.slice(0, 6).map((k) => <span key={k} className="cbSkill">{k}</span>)}</div>}
-                          {r.msg && <q className="cbQuote">{r.msg}</q>}
-                          {r.conv_id ? (
-                            <span className="cbContact">{r.user.phone && <a href={`tel:${r.user.phone.replace(/\s/g, "")}`}>{r.user.phone}</a>}{r.user.email && <a href={`mailto:${r.user.email}`}>{r.user.email}</a>}</span>
-                          ) : <small className="cbMuted">Telefonul și emailul apar după ce deschizi conversația.</small>}
-                        </div>
-                        <div className="cbReqActs">
-                          <button type="button" className="btn btnNavy btnSm" disabled={!!busy} onClick={() => r.conv_id ? openChat(r.conv_id) : act(`c-${r.id}`, { action: "open_chat", request_id: r.id }, (x) => openChat(String(x.id)))}>
-                            {busy === `c-${r.id}` ? "…" : r.conv_id ? "Deschide chat" : "Începe chat"}
-                          </button>
-                          {!p.chosen_id && p.status !== "archived" && (
-                            <button type="button" className="btn btnGold btnSm" disabled={!!busy} onClick={() => confirm(`Îl alegi pe ${r.user.name} pentru „${p.title}”? Anunțul trece „În lucru” și iese din feed.${p.inspection_id ? " Inspecția pregătită îi ajunge pe telefon." : ""}`) && act(`k-${r.id}`, { action: "pick", request_id: r.id }, (x) => flash(pickedMsg(r.user.name, x)))}>
-                              Alege pentru lucrare
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </article>
-            );
-          })}
-        </>
+        <div className="cbFeedGrid">
+          <div className="cbCol">
+            {posts.length === 0 && <div className="cbEmpty"><b>Nu ai niciun anunț activ</b><span className="cbMuted">Din „+ Publică anunț” ceri ajutor la o inspecție sau predai o lucrare.</span></div>}
+            {posts.map((p) => <MineCard key={p.id} p={p} hl={hl === p.id} busy={busy} act={act} flash={flash} openChat={openChat} openProfile={openProfile} onEdit={() => setEditing(p)} />)}
+          </div>
+          <aside className="cbSide">
+            <div className="cbSideCard">
+              <h2>Detalii cerute de tine · {open.length}</h2>
+              {open.length === 0 ? <span className="cbMuted">Nu aștepți răspuns la nicio cerere.</span> : <ReqTimeline r={open[0]} compact busy={busy} act={act} flash={flash} openChat={openChat} />}
+              {open.length > 1 && <button type="button" className="linkBtn" style={{ alignSelf: "flex-start" }} onClick={() => setTab("req")}>Toate cererile ({open.length}) →</button>}
+            </div>
+          </aside>
+        </div>
       )}
       {tab === "req" && (
-        <>
+        <div className="cbCol cbNarrow">
           {s.myRequests.length === 0 && <div className="cbEmpty"><b>Nu ai cerut încă detalii la niciun anunț</b></div>}
-          {s.myRequests.map((r) => {
-            const st = r.status === "ales" ? ["Ai fost ales", "ok"] : r.status === "contactat" ? ["Te-a contactat", "ok"] : r.post.status !== "active" ? ["Atribuit altui coleg", ""] : ["Așteaptă răspuns", ""];
-            return (
-              <div key={r.id} className="cbMyReq">
-                <Av p={r.post.author} />
-                <span className="cbWho"><b>{r.post.title}</b><small>{r.post.author.name} · {where(r.post)}{distLabel(r.post.dist) ? ` (${distLabel(r.post.dist)})` : ""} · cerere trimisă <Ago iso={r.created_at} /></small>
-                  {r.inspection_id && <small className="cbTied">Inspecția îți apare în aplicația de telefon · <a href={`/inspectii/${r.inspection_id}`}>vezi pe web →</a></small>}</span>
-                <span className={`cbSt ${st[1]}`}>{st[0]}</span>
-                {r.conv_id && <button type="button" className="btn btnNavy btnSm" onClick={() => openChat(r.conv_id!)}>Deschide chat</button>}
-                {r.status !== "ales" && <button type="button" className="linkBtn" disabled={!!busy} onClick={() => confirm("Îți retragi cererea?") && act(`w-${r.id}`, { action: "withdraw", id: r.id }, () => flash("Cererea a fost retrasă."))}>Retrage</button>}
-              </div>
-            );
-          })}
+          {s.myRequests.map((r) => <div key={r.id} className="cbCard2"><ReqTimeline r={r} busy={busy} act={act} flash={flash} openChat={openChat} /></div>)}
+        </div>
+      )}
+      {tab === "done" && (
+        <div className="cbCol cbNarrow">
+          {done.length + s.doneForOthers.length === 0 && <div className="cbEmpty"><b>Nicio lucrare finalizată încă</b><span className="cbMuted">Când un anunț al tău se încheie, îl marchezi „finalizat”; aici rămân și lucrările făcute de tine pentru colegi.</span></div>}
+          {done.length > 0 && <small className="cbLabel">LUCRĂRILE MELE, FĂCUTE DE COLEGI</small>}
+          {done.map((p) => <DoneCard key={p.id} p={p} hl={hl === p.id} busy={busy} act={act} flash={flash} openProfile={openProfile} />)}
+          {s.doneForOthers.length > 0 && <small className="cbLabel">FĂCUTE DE MINE PENTRU COLEGI</small>}
+          {s.doneForOthers.map((p) => (
+            <div key={p.id} className="cbCard2 cbDone">
+              <div className="cbPTop"><span className="cbPTopL"><Kind k={p.kind} /><span className="cbMeta">Finalizată {p.finished_at ? <T>{dm(roDay(p.finished_at))}</T> : ""}</span></span>
+                {p.rec && <span className="cbOkTag"><Check />{first(p.author.name)} ar lucra din nou cu tine</span>}</div>
+              <h3 className="cbPTitle">{p.title}</h3>
+              <div className="cbPFacts"><span><b>{where(p)}</b></span><F>pentru {p.author.name}</F></div>
+              {p.note && <q className="cbQuote">{p.note}</q>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+type Act = (key: string, body: Record<string, unknown>, done?: (r: Res) => void | Promise<void>) => Promise<boolean>;
+
+function MineCard({ p, hl, busy, act, flash, openChat, openProfile, onEdit }: {
+  p: MinePost; hl: boolean; busy: string; act: Act; flash: (m: ReactNode) => void; openChat: (id: string) => void; openProfile: (uid: string) => void; onEdit: () => void;
+}) {
+  const [box, setBox] = useState<"" | "finish" | "extend">("");
+  const [due, setDue] = useState("");
+  const n = p.requests.length, nNew = p.requests.filter((r) => r.status === "nou").length;
+  const chosenReq = p.requests.find((r) => r.status === "ales");
+  const chosenConv = chosenReq?.conv_id ?? null;
+  const late = (daysTo(p.due) ?? 0) < 0;
+  const asked = !!p.expire_asked_at && (p.status === "active" || p.status === "inlucru");
+  const finish = (rating: Rating | "", note: string) => act(`f-${p.id}`, { action: "finish", post_id: p.id, ...(rating ? { rating, note } : {}) }, () => {
+    setBox(""); flash(rating === "bad" ? "Lucrarea e finalizată. Mulțumim, echipa UVALO a primit nota ta." : `Lucrarea e finalizată${p.chosen ? `; ${first(p.chosen.name)} a primit confirmarea` : ""}.`);
+  });
+  const del = () => {
+    const q = `Ștergi anunțul „${p.title}”?\n\nDispare din feed și din „Postările mele”.${n ? ` ${n === 1 ? "Colegul care a cerut detalii va fi anunțat" : `Cei ${n} colegi care au cerut detalii vor fi anunțați`}; conversațiile rămân.` : ""}\nȘtergerea nu se poate anula. Dacă vrei doar să-l scoți din feed, folosește „Arhivează”.`;
+    if (confirm(q)) act(`del-${p.id}`, { action: "delete", post_id: p.id }, () => flash("Anunțul a fost șters."));
+  };
+  const status = (archive: boolean) => act(`st-${p.id}`, { action: "status", post_id: p.id, archive }, () => flash(archive ? "Anunțul a fost arhivat." : "Anunțul a fost restaurat."));
+  return (
+    <section id={`m-${p.id}`} className={`cbCard2 cbMine${hl ? " hl" : ""}${p.status === "inlucru" ? " ok" : ""}`}>
+      <div className="cbMineHead">
+        <div className="cbMineMain">
+          <div className="cbPTopL">
+            <Kind k={p.kind} />
+            {p.status === "inlucru" && p.chosen ? <span className="cbSt ok">Atribuit lui {p.chosen.name}{chosenReq?.decided_at ? <> · <T>{dm(roDay(chosenReq.decided_at))}</T></> : ""}</span>
+              : p.status === "archived" ? <span className="cbSt">{p.auto_archived ? "Arhivat automat" : "Arhivat"}</span>
+              : <span className="cbMeta">Publicat <Ago iso={p.created_at} />{p.views > 0 ? ` · văzut de ${nr(p.views, "coleg", "colegi")}` : ""}</span>}
+          </div>
+          <h2>{p.title}</h2>
+          <div className="cbPFacts">
+            <span><b>{p.city}</b>{p.city.toLowerCase() !== p.county.toLowerCase() ? `, ${p.county}` : ""}</span>
+            {(p.prop || p.spec) && <F>{[p.prop, p.spec].filter(Boolean).join(" · ")}</F>}
+            <F>{p.due ? <>Termen <b>{dm(p.due)}</b></> : "Fără termen"}</F>
+            <F>{p.budget ? <>Buget <b>{lei(p.budget)}</b></> : <>Onorariu <b>de stabilit</b></>}</F>
+            {p.inspection_id && <F><a href={`/inspectii/${p.inspection_id}`}>Inspecția →</a></F>}
+          </div>
+        </div>
+        <div className="cbMineActs">
+          <button type="button" className="linkBtn" disabled={!!busy} onClick={onEdit}>Editează</button>
+          {p.status === "archived" ? <button type="button" className="linkBtn" disabled={!!busy} onClick={() => status(false)}>Restaurează</button>
+            : <button type="button" className="linkBtn" disabled={!!busy} onClick={() => status(true)}>Arhivează</button>}
+          <button type="button" className="linkBtn danger" disabled={!!busy} onClick={del}>Șterge</button>
+        </div>
+      </div>
+
+      {asked && box === "" && (
+        <div className="cbAsk">
+          <span><b>Lucrarea s-a rezolvat?</b> {p.due ? <>Termenul a trecut pe {dm(p.due)}.</> : "Anunțul e publicat de o lună."} Fără răspuns, anunțul se arhivează singur în 7 zile.</span>
+          <span className="cbActs">
+            <button type="button" className="btn btnGold btnSm" onClick={() => setBox("finish")}>Marchează finalizată</button>
+            <button type="button" className="btn btnGhost btnSm" onClick={() => setBox("extend")}>Prelungește</button>
+            <button type="button" className="btn btnGhost btnSm" disabled={!!busy} onClick={() => status(true)}>Arhivează</button>
+          </span>
+        </div>
+      )}
+      {p.status === "archived" && p.auto_archived && box === "" && (
+        <div className="cbAsk soft"><span>S-a arhivat singur, la 7 zile după întrebare. Îl poți restaura, prelungi sau marca finalizat.</span>
+          <span className="cbActs"><button type="button" className="btn btnGhost btnSm" onClick={() => setBox("extend")}>Prelungește</button><button type="button" className="btn btnGhost btnSm" onClick={() => setBox("finish")}>Marchează finalizată</button></span></div>
+      )}
+
+      <Steps p={p} />
+
+      {p.status === "inlucru" && !asked && box === "" && (
+        <div className="cbAssigned">
+          <span className="cbMeta">{late && p.due ? <>Termenul a trecut pe {dm(p.due)}. Lucrarea s-a făcut?</> : <>Lucrarea e la {p.chosen?.name ?? "colegul ales"}. Când e gata, marchează-o finalizată.</>}</span>
+          <span className="cbActs">
+            {chosenConv && <button type="button" className="btn btnGhost btnSm" onClick={() => openChat(chosenConv)}>Mesaje</button>}
+            <button type="button" className="btn btnGold btnSm" onClick={() => setBox("finish")}>Marchează finalizată</button>
+          </span>
+        </div>
+      )}
+      {box === "finish" && (p.chosen
+        ? <ReviewBox name={p.chosen.name} busy={busy === `f-${p.id}`} onCancel={() => setBox("")} skip submitLabel="Marchează finalizată" onSubmit={finish} />
+        : (
+          <div className="cbReview">
+            <b>Marchezi lucrarea finalizată?</b>
+            <small className="cbMuted">Nu ai ales niciun coleg prin Colaborări. Anunțul iese din feed{n ? ", iar cererile deschise primesc răspunsul că lucrarea s-a rezolvat" : ""}.</small>
+            <div className="cbActs"><button type="button" className="linkBtn" onClick={() => setBox("")}>Anulează</button><button type="button" className="btn btnGold btnSm" disabled={!!busy} onClick={() => finish("", "")}>Marchează finalizată</button></div>
+          </div>
+        ))}
+      {box === "extend" && (
+        <div className="cbReview">
+          <b>Până când prelungești?</b>
+          <div className="cbInline"><input className="input" type="date" min={todayRo()} value={due} onChange={(e) => setDue(e.target.value)} aria-label="Termenul nou" style={{ maxWidth: 220 }} /></div>
+          <div className="cbActs"><button type="button" className="linkBtn" onClick={() => setBox("")}>Anulează</button>
+            <button type="button" className="btn btnGold btnSm" disabled={!due || !!busy} onClick={() => act(`x-${p.id}`, { action: "extend", post_id: p.id, due }, () => { setBox(""); flash(`Termenul e acum ${dm(due)}.`); })}>Salvează termenul</button></div>
+        </div>
+      )}
+
+      {p.status !== "inlucru" && (
+        <>
+          <div className="cbReqHead">
+            <b>{n === 0 ? "Încă nu a cerut nimeni detalii" : n === 1 ? "1 coleg a cerut detalii" : `${nr(n, "coleg", "colegi")} au cerut detalii`}{nNew > 0 && <span className="red"> · {nNew === 1 ? "1 nouă" : `${nNew} noi`}</span>}</b>
+            {n > 0 && <span className="cbMeta">„Alege” apare după ce ai vorbit cu colegul. Ceilalți primesc automat răspunsul când alegi.</span>}
+          </div>
+          {n > 0 && (
+            <div className="cbTableWrap">
+              <table className="cbCands">
+                <thead><tr><th scope="col">Coleg</th><th scope="col">Distanță</th><th scope="col">Experiență</th><th scope="col">Mesajul lui</th><th scope="col">Stare</th><th scope="col"><span className="cbSr">Acțiuni</span></th></tr></thead>
+                <tbody>
+                  {p.requests.map((r) => {
+                    const [l, cls] = REQ_ST[r.status] ?? [r.status, ""];
+                    const closed = r.status === "respins" || r.status === "inchis";
+                    return (
+                      <tr key={r.id} className={r.status === "nou" ? "new" : closed ? "closed" : ""}>
+                        <td data-l="Coleg"><button type="button" className="cbWhoBtn" onClick={() => openProfile(r.user.id)} title="Vezi profilul"><Av p={r.user} size={30} /><span><b>{r.user.name}</b><small>{[r.user.specs, r.user.legit ? `leg. ${r.user.legit}` : null].filter(Boolean).join(" · ")}</small></span></button></td>
+                        <td data-l="Distanță">{r.dist != null ? <><b>{kmText(r.dist)}</b>{r.base && <small>{r.base}</small>}</> : r.base ? <small>{r.base}</small> : "—"}</td>
+                        <td data-l="Experiență">{r.years ?? "—"}<small>{jobsText(r.user.jobs)}</small></td>
+                        <td data-l="Mesajul lui" className={`cbMsgCell${r.msg ? "" : " none"}`}>{r.msg ? <q className="cbQuote">{r.msg}</q> : <span className="cbMuted">—</span>}</td>
+                        <td data-l="Stare"><span className={`cbSt ${cls}`}>{l}</span></td>
+                        <td className="cbCandActs">
+                          {r.status === "nou" && <>
+                            <button type="button" className="linkBtn" disabled={!!busy} onClick={() => confirm(`Închizi cererea lui ${r.user.name}? Primește o notificare politicoasă: „nu de data asta”, fără alt text.`) && act(`r-${r.id}`, { action: "refuse", request_id: r.id }, () => flash(`Cererea lui ${r.user.name} a fost închisă.`))}>Nu de data asta</button>
+                            <button type="button" className="btn btnGold btnSm" disabled={!!busy} onClick={() => act(`c-${r.id}`, { action: "open_chat", request_id: r.id }, (x) => openChat(String(x.id)))}>{busy === `c-${r.id}` ? "…" : "Deschide conversația"}</button>
+                          </>}
+                          {r.status === "contactat" && <>
+                            {r.conv_id && <button type="button" className="btn btnGhost btnSm" onClick={() => openChat(r.conv_id!)}>Mesaje</button>}
+                            {!p.chosen_id && p.status === "active" && <button type="button" className="btn btnGold btnSm" disabled={!!busy}
+                              onClick={() => confirm(`Îl alegi pe ${r.user.name} pentru „${p.title}”? Anunțul trece „În lucru” și iese din feed; ceilalți primesc automat răspunsul.${p.inspection_id ? " Inspecția pregătită îi ajunge pe telefon." : ""}`) && act(`k-${r.id}`, { action: "pick", request_id: r.id }, (x) => flash(pickedMsg(r.user.name, x)))}>Alege</button>}
+                            {!p.chosen_id && p.status === "active" && <button type="button" className="linkBtn" disabled={!!busy} onClick={() => confirm(`Închizi cererea lui ${r.user.name}? Primește o notificare politicoasă: „nu de data asta”.`) && act(`r-${r.id}`, { action: "refuse", request_id: r.id }, () => flash(`Cererea lui ${r.user.name} a fost închisă.`))}>Nu de data asta</button>}
+                          </>}
+                          {(r.status === "ales" || closed) && r.conv_id && <button type="button" className="btn btnGhost btnSm" onClick={() => openChat(r.conv_id!)}>Mesaje</button>}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </>
       )}
+    </section>
+  );
+}
+
+function DoneCard({ p, hl, busy, act, flash, openProfile }: { p: MinePost; hl: boolean; busy: string; act: Act; flash: (m: ReactNode) => void; openProfile: (uid: string) => void }) {
+  return (
+    <section id={`m-${p.id}`} className={`cbCard2 cbDone${hl ? " hl" : ""}`}>
+      <div className="cbPTop"><span className="cbPTopL"><Kind k={p.kind} /><span className="cbSt ok">Finalizată{p.finished_at ? <> · <T>{dm(roDay(p.finished_at))}</T></> : ""}</span></span>
+        {p.review && <span className={`cbRateTag ${p.review.rating}`}>{RATINGS[p.review.rating]}</span>}</div>
+      <h3 className="cbPTitle">{p.title}</h3>
+      <div className="cbPFacts"><span><b>{where(p)}</b></span>{p.chosen && <F>făcută de <button type="button" className="linkBtn" onClick={() => openProfile(p.chosen!.id)}>{p.chosen.name}</button></F>}
+        {p.inspection_id && <F><a href={`/inspectii/${p.inspection_id}`}>Inspecția →</a></F>}</div>
+      {p.review?.note && <q className="cbQuote">{p.review.note}</q>}
+      {!p.review && p.chosen && <ReviewBox name={p.chosen.name} busy={busy === `v-${p.id}`} submitLabel="Trimite" onSubmit={(rating, note) => rating && act(`v-${p.id}`, { action: "review", post_id: p.id, rating, note }, () => flash("Mulțumim pentru notă."))} />}
+    </section>
+  );
+}
+
+/** My request, as a timeline: asked → contacted → the author's decision. */
+function ReqTimeline({ r, compact = false, busy, act, flash, openChat }: { r: MyReq; compact?: boolean; busy: string; act: Act; flash: (m: ReactNode) => void; openChat: (id: string) => void }) {
+  const steps: { t: string; d?: ReactNode; tone: "done" | "ok" | "no" | "wait" }[] = [{ t: "Ai cerut detalii", d: <T>{when(r.created_at)}</T>, tone: "done" }];
+  if (r.contacted_at) steps.push({ t: "Autorul te-a contactat", d: <><T>{when(r.contacted_at)}</T>{r.unread ? ` · ${nr(r.unread, "mesaj nou", "mesaje noi")}` : ""}</>, tone: "ok" });
+  else if (r.status === "nou") steps.push({ t: "Autorul îți răspunde în Mesaje", tone: "wait" });
+  if (r.status === "ales") steps.push({ t: "Ai fost ales pentru lucrare", d: r.decided_at ? <T>{when(r.decided_at)}</T> : undefined, tone: "ok" });
+  else if (r.status === "respins") steps.push({ t: "Nu de data asta", d: r.decided_at ? <T>{when(r.decided_at)}</T> : undefined, tone: "no" });
+  else if (r.status === "inchis") steps.push({ t: r.chosen_other ? "Autorul a ales pe altcineva" : "Lucrarea s-a rezolvat", d: r.decided_at ? <T>{when(r.decided_at)}</T> : undefined, tone: "no" });
+  else steps.push({ t: "Decizia autorului", d: "urmează", tone: "wait" });
+  return (
+    <div className="cbReqTl">
+      <div className="cbReqTlHead">
+        {!compact && <Kind k={r.post.kind} />}
+        <b>{r.post.title}</b>
+        <span className="cbMeta">{r.post.author.name} · {r.post.city}{r.post.due ? ` · termen ${dm(r.post.due)}` : ""}{distText(r.post.dist) ? ` · ${distText(r.post.dist)}` : ""}</span>
+      </div>
+      <ol className="cbTl">
+        {steps.map((x, i) => <li key={i} className={x.tone}><i /><span><b>{x.t}</b>{x.d && <small>{x.d}</small>}</span></li>)}
+      </ol>
+      {r.inspection_id && <small className="cbTied">Inspecția îți apare în aplicația de telefon · <a href={`/inspectii/${r.inspection_id}`}>vezi pe web →</a></small>}
+      {r.msg && !compact && <q className="cbQuote">{r.msg}</q>}
+      <div className="cbActs">
+        {r.conv_id && <button type="button" className="btn btnGold btnSm" onClick={() => openChat(r.conv_id!)}>Deschide conversația</button>}
+        {(r.status === "nou" || r.status === "contactat") && <button type="button" className="linkBtn" disabled={!!busy} onClick={() => confirm("Îți retragi cererea?") && act(`w-${r.id}`, { action: "withdraw", id: r.id }, () => flash("Cererea a fost retrasă."))}>Retrage cererea</button>}
+      </div>
     </div>
   );
 }
 
 /* ---------- messages ---------- */
 
-type Msg = { id: number; body: string; sys: boolean; me: boolean; at: string };
+type Msg = { id: number; body: string; sys: boolean; me: boolean; at: string; kind: "slot" | "file" | "addr" | null; meta: Record<string, unknown> | null };
+type SlotMeta = { date: string; time: string; note?: string; state?: "open" | "accepted" | "replaced" };
+type FileMeta = { name: string; size: number; type: string; doc: string; insp_file: string | null };
+type AddrMeta = { text: string; lat: number | null; lng: number | null };
+const DOCS: [string, string][] = [["cf", "Extras CF"], ["releveu", "Plan sau releveu"], ["doc", "Alt document"]];
 
-function Chat({ s, active, setActive, reload, flash }: { s: State; active: string | null; setActive: (id: string) => void; reload: () => Promise<void>; flash: (m: ReactNode) => void }) {
+function convState(c: Conv) {
+  if (c.state === "ales") return [c.role === "author" ? "Atribuit · în lucru" : "Ai fost ales · în lucru", "ok"];
+  if (c.state === "finalizat") return ["Finalizată", "ok"];
+  if (c.state === "altul") return ["Atribuit altui coleg", ""];
+  if (c.state === "arhivat") return ["Anunț arhivat", ""];
+  if (c.state === "sters") return ["Anunț șters de autor", ""];
+  return ["În discuție", "ok"];
+}
+
+function Chat({ s, active, setActive, reload, flash, openProfile, toPost }: {
+  s: State; active: string | null; setActive: (id: string) => void; reload: () => Promise<void>; flash: (m: ReactNode) => void; openProfile: (uid: string) => void; toPost: (c: Conv) => void;
+}) {
   const c = s.convs.find((x) => x.id === active) ?? null;
   const [msgs, setMsgs] = useState<Msg[]>([]);
+  const [seen, setSeen] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [panel, setPanel] = useState<"" | "slot" | "file" | "addr">("");
+  const [slot, setSlot] = useState({ date: "", time: "10:00", note: "" });
+  const [file, setFile] = useState<File | null>(null);
+  const [doc, setDoc] = useState("cf");
+  const [addr, setAddr] = useState("");
+  const [tieBusy, setTieBusy] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
   const load = useCallback(async (id: string) => {
     const r = await fetch(`/api/colaborari?conv=${encodeURIComponent(id)}`, { cache: "no-store" }).catch(() => null);
-    if (r?.ok) setMsgs(((await r.json()) as { messages: Msg[] }).messages);
+    if (!r?.ok) return;
+    const d = (await r.json()) as { messages: Msg[]; seen: string | null };
+    setMsgs(d.messages); setSeen(d.seen);
   }, []);
   useEffect(() => {
     if (!active) return;
-    setMsgs([]);
+    setMsgs([]); setPanel(""); setFile(null);
     load(active).then(reload);
     const t = setInterval(() => { if (document.visibilityState === "visible") load(active); }, 6000);
     return () => clearInterval(t);
   }, [active, load, reload]);
-  useEffect(() => { box.current?.scrollTo({ top: box.current.scrollHeight }); }, [msgs.length]);
-  const send = async () => {
-    const t = draft.trim();
-    if (!t || !c) return;
+  useEffect(() => { box.current?.scrollTo({ top: box.current.scrollHeight }); }, [msgs.length, panel]);
+
+  const run = async (body: Record<string, unknown>, ok?: () => void) => {
+    if (!c) return;
     setBusy(true);
-    const r = await call({ action: "message", conv_id: c.id, body: t });
+    const r = await call({ conv_id: c.id, ...body });
     setBusy(false);
-    if (r.error) return flash(r.error);
-    setDraft(""); await load(c.id);
+    if (r.error) { flash(r.error); return; }
+    ok?.();
+    await load(c.id);
+    reload();
   };
+  const send = () => { const t = draft.trim(); if (t) run({ action: "message", body: t }, () => setDraft("")); };
   const pick = async () => {
-    if (!c || !confirm(`Îl alegi pe ${c.peer.name} pentru „${c.post.title}”? Anunțul trece „În lucru” și iese din feed.`)) return;
+    if (!c || !confirm(`Îl alegi pe ${c.peer.name} pentru „${c.post.title}”? Anunțul trece „În lucru” și iese din feed; ceilalți primesc automat răspunsul.${c.post.inspection_id ? " Inspecția pregătită îi ajunge pe telefon." : ""}`)) return;
     const r = await call({ action: "pick", request_id: c.request_id });
     if (r.error) return flash(r.error);
     await reload(); await load(c.id);
     flash(pickedMsg(c.peer.name, r));
   };
-  const stLabel = c ? (c.state === "ales" ? (c.role === "author" ? "Ales pentru lucrare · În lucru" : "Ai fost ales · În lucru") : c.state === "altul" ? "Atribuit altui coleg" : c.state === "arhivat" ? "Anunț arhivat" : c.state === "sters" ? "Anunț șters de autor" : c.role === "requester" ? "Ai cerut detalii" : "") : "";
+  const upload = async () => {
+    if (!c || !file) return;
+    setBusy(true);
+    const fd = new FormData();
+    fd.append("conv_id", c.id); fd.append("doc", doc); fd.append("file", file);
+    const r = await fetch("/api/colaborari/file", { method: "POST", body: fd }).catch(() => null);
+    const d = ((await r?.json().catch(() => ({}))) ?? {}) as Res;
+    setBusy(false);
+    if (!r?.ok) return flash(d.error || "Fișierul nu s-a putut trimite.");
+    setFile(null); setPanel("");
+    if (d.attached) flash("Documentul a fost trimis și atașat la inspecția din spatele anunțului.");
+    await load(c.id);
+  };
+  const choose = (f: File | undefined) => {
+    if (!f) return;
+    if (f.size > 15 * 1024 * 1024) return flash("Fișierul are peste 15 MB.");
+    setFile(f); setPanel("file");
+  };
+  const invite = async () => {
+    if (!c) return;
+    setTieBusy(true);
+    const r = await fetch("/api/inspectii/colegi", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "invite", user_id: c.peer.id }) }).catch(() => null);
+    const d = ((await r?.json().catch(() => ({}))) ?? {}) as Res;
+    setTieBusy(false);
+    if (!r?.ok) return flash(d.error || "Invitația nu s-a putut trimite.");
+    flash(`Invitația a fost trimisă. Când ${first(c.peer.name)} acceptă, vă puteți da inspecții direct, din Inspecții.`);
+    reload();
+  };
+
+  const list = s.convs.filter((x) => !unreadOnly || x.unread > 0 || x.id === active);
+  // day separators, the time once under a series of messages from the same person, "Văzut" under my last message
+  const rows = useMemo(() => {
+    const out: ({ k: "day"; label: string; id: string } | { k: "msg"; m: Msg; end: boolean })[] = [];
+    let day = "";
+    msgs.forEach((m, i) => {
+      const d = roDay(m.at);
+      if (d !== day) { out.push({ k: "day", label: dayLabel(d), id: `d-${d}` }); day = d; }
+      const n = msgs[i + 1];
+      const end = !n || n.sys || m.sys || n.me !== m.me || roDay(n.at) !== d || Date.parse(n.at) - Date.parse(m.at) > 10 * 60e3 || !!n.kind || !!m.kind;
+      out.push({ k: "msg", m, end });
+    });
+    return out;
+  }, [msgs]);
+  const lastMine = [...msgs].reverse().find((m) => m.me && !m.sys);
 
   if (s.convs.length === 0) return <div className="cbPage"><div className="cbEmpty"><b>Nicio conversație încă</b><span className="cbMuted">Conversațiile încep când autorul unui anunț răspunde la o cerere de detalii.</span></div></div>;
+  const [stL, stC] = c ? convState(c) : ["", ""];
+  const closed = c?.state === "sters";
   return (
     <div className={`cbChat${c ? " hasActive" : ""}`}>
       <div className="cbConvs">
-        {s.convs.map((x) => (
-          <button key={x.id} type="button" className="cbConv" aria-current={x.id === active ? "true" : undefined} onClick={() => setActive(x.id)}>
-            <Av p={x.peer} size={38} />
-            <span className="cbConvText"><b>{x.peer.name}</b><em>{x.post.title}</em><small className={x.unread ? "unread" : ""}>{x.last ? `${x.last.me ? "Tu: " : ""}${x.last.body}` : ""}</small></span>
-            <span className="cbConvMeta"><small><Ago iso={x.last_at} /></small>{x.unread > 0 && <span className="cbBadge">{x.unread}</span>}</span>
+        <div className="cbConvsHead"><span className="cbLabel">CONVERSAȚII · {s.convs.length}</span><label className="cbMeta cbOnly"><input type="checkbox" checked={unreadOnly} onChange={(e) => setUnreadOnly(e.target.checked)} />Doar necitite</label></div>
+        {list.length === 0 && <p className="cbEmptySmall">Nicio conversație necitită.</p>}
+        {list.map((x) => (
+          <button key={x.id} type="button" className={`cbConv${x.unread ? " unread" : ""}`} aria-current={x.id === active ? "true" : undefined} onClick={() => setActive(x.id)}>
+            <Av p={x.peer} size={30} />
+            <span className="cbConvText">
+              <span className="cbConvTop"><b>{x.peer.name}</b><span className="cbMeta">{x.unread > 0 && <i className="cbRedDot" aria-label="necitit" />}<T>{stamp(x.last_at)}</T></span></span>
+              <em className={x.role === "author" ? "mine" : ""}>{x.post.title} · {x.role === "author" ? "anunțul tău" : "ai cerut detalii"}</em>
+              <small>{x.last ? `${x.last.me ? "Tu: " : ""}${x.last.body}` : ""}</small>
+            </span>
           </button>
         ))}
       </div>
       {c ? (
         <div className="cbThread">
           <div className="cbThreadHead">
-            <button type="button" className="linkBtn cbBack" onClick={() => setActive("")}>←</button>
+            <button type="button" className="linkBtn cbBack" aria-label="Înapoi la conversații" onClick={() => setActive("")}>←</button>
             <Av p={c.peer} size={38} />
-            <span className="cbWho"><b>{c.peer.name}</b><small>{c.peer.sub}</small></span>
-            <span className="cbContact">{c.peer.phone && <a href={`tel:${c.peer.phone.replace(/\s/g, "")}`}>{c.peer.phone}</a>}{c.peer.email && <a href={`mailto:${c.peer.email}`}>{c.peer.email}</a>}</span>
+            <span className="cbWho"><b className="big">{c.peer.name}</b>
+              <small>{[c.peer.specs, c.peer.legit ? `leg. ${c.peer.legit}` : null].filter(Boolean).join(" · ")}
+                {c.peer.phone && <> · <a href={`tel:${c.peer.phone.replace(/\s/g, "")}`}>{c.peer.phone}</a></>}{c.peer.email && <> · <a href={`mailto:${c.peer.email}`}>{c.peer.email}</a></>}</small></span>
+            <span className="cbActs">
+              {c.peer.phone && <a className="btn btnGhost btnSm" href={`tel:${c.peer.phone.replace(/\s/g, "")}`}>Sună</a>}
+              <button type="button" className="btn btnGhost btnSm" onClick={() => openProfile(c.peer.id)}>Vezi profilul</button>
+              {c.canPick && <button type="button" className="btn btnGold btnSm" onClick={pick}>Alege pentru lucrare</button>}
+            </span>
           </div>
           <div className="cbThreadPost">
-            <KindTag k={c.post.kind} />
-            <span className="cbWho"><b>{c.post.title}</b><small>{where(c.post)}{c.post.due ? ` · termen ${dayMonth(c.post.due)}` : ""}{c.role === "author" ? " · anunțul tău" : ""}</small></span>
-            {c.role === "author" && !c.state && c.post.status === "active" && <button type="button" className="btn btnGold btnSm" onClick={pick}>Alege pentru lucrare</button>}
-            {stLabel && <span className={`cbSt ${c.state === "ales" ? "ok" : ""}`}>{stLabel}</span>}
+            <span className="cbPTopL"><Kind k={c.post.kind} light /><b>{c.post.title}</b>
+              <span className="cbMeta">{[c.post.due ? `termen ${dm(c.post.due)}` : null, c.post.budget ? `buget ${lei(c.post.budget)}` : "onorariu de stabilit", c.role === "author" ? "anunțul tău" : null].filter(Boolean).join(" · ")}</span></span>
+            <span className="cbActs"><span className={`cbSt ${stC}`}>{stL}</span>{c.state !== "sters" && <button type="button" className="linkBtn" onClick={() => toPost(c)}>Vezi anunțul</button>}</span>
           </div>
+          {c.together > 0 && c.peerLink !== "active" && (
+            <div className="cbTie">
+              <span>{c.together === 1 ? "Ați finalizat o lucrare împreună." : `Ați finalizat ${c.together} lucrări împreună.`} {c.peerLink === "invited" ? "Invitația de colegi asociați e în așteptare." : <>Asociază-te cu {first(c.peer.name)}: vă puteți da inspecții direct, fără anunț.</>}</span>
+              {c.peerLink !== "invited" && <button type="button" className="btn btnGold btnSm" disabled={tieBusy} onClick={invite}>{tieBusy ? "Se trimite…" : `Asociază-te cu ${first(c.peer.name)}`}</button>}
+            </div>
+          )}
           <div className="cbMsgs" ref={box}>
-            {msgs.map((m) => m.sys
-              ? <div key={m.id} className="cbSys">{m.body}</div>
-              : <div key={m.id} className={`cbMsg${m.me ? " me" : ""}`}><span>{m.body}</span><small>{hhmm(m.at)}</small></div>)}
+            {rows.map((x) => x.k === "day" ? <div key={x.id} className="cbDay"><i />{x.label}<i /></div> : (
+              <MsgView key={x.m.id} m={x.m} end={x.end} c={c} busy={busy} seen={lastMine?.id === x.m.id && seen && Date.parse(seen) >= Date.parse(x.m.at) ? seen : null}
+                onAccept={(id) => run({ action: "accept_slot", msg_id: id }, () => flash("Ora a fost acceptată."))}
+                onOther={() => { setPanel("slot"); setSlot({ date: "", time: "10:00", note: "" }); }} />
+            ))}
           </div>
-          <form className="cbSend" onSubmit={(e) => { e.preventDefault(); send(); }}>
-            <input className="input" aria-label="Mesaj" value={draft} maxLength={2000} onChange={(e) => setDraft(e.target.value)} placeholder={`Scrie-i un mesaj lui ${c.peer.name.split(" ")[0]}…`} />
-            <button type="submit" className="btn btnNavy btnSm" disabled={busy || !draft.trim()}>Trimite</button>
-          </form>
+          {!closed && (
+            <>
+              {panel === "slot" && (
+                <div className="cbPanel">
+                  <b>Propune o oră pentru inspecție</b>
+                  <div className="cbPanelRow">
+                    <label className="field">Ziua<input className="input" type="date" min={todayRo()} value={slot.date} onChange={(e) => setSlot({ ...slot, date: e.target.value })} /></label>
+                    <label className="field">Ora<input className="input" type="time" step={900} value={slot.time} onChange={(e) => setSlot({ ...slot, time: e.target.value })} /></label>
+                    <label className="field cbGrow">Notă <small>(opțional)</small><input className="input" value={slot.note} maxLength={140} onChange={(e) => setSlot({ ...slot, note: e.target.value })} placeholder="ex. proprietarul confirmă" /></label>
+                  </div>
+                  <div className="cbActs"><button type="button" className="linkBtn" onClick={() => setPanel("")}>Anulează</button>
+                    <button type="button" className="btn btnGold btnSm" disabled={busy || !slot.date || !slot.time} onClick={() => run({ action: "slot", ...slot }, () => setPanel(""))}>Trimite propunerea</button></div>
+                </div>
+              )}
+              {panel === "file" && file && (
+                <div className="cbPanel">
+                  <b>Trimite un document</b>
+                  <span className="cbFileLine"><span className="cbFileIco">{file.type === "application/pdf" ? "PDF" : "IMG"}</span><span><b>{file.name}</b><small>{size(file.size)}{c.post.inspection_id ? " · se atașează și la inspecție" : ""}</small></span></span>
+                  <div className="cbSeg">{DOCS.map(([k, l]) => <button key={k} type="button" aria-pressed={doc === k} onClick={() => setDoc(k)}>{l}</button>)}</div>
+                  <div className="cbActs"><button type="button" className="linkBtn" onClick={() => { setPanel(""); setFile(null); }}>Anulează</button>
+                    <button type="button" className="btn btnGold btnSm" disabled={busy} onClick={upload}>{busy ? "Se trimite…" : "Trimite"}</button></div>
+                </div>
+              )}
+              {panel === "addr" && (
+                <div className="cbPanel">
+                  <b>Trimite adresa</b>
+                  <input className="input" value={addr} maxLength={200} onChange={(e) => setAddr(e.target.value)} placeholder="Strada, numărul, localitatea" aria-label="Adresa" />
+                  <small className="cbMuted">Colegul primește adresa cu un link spre hartă.</small>
+                  <div className="cbActs"><button type="button" className="linkBtn" onClick={() => setPanel("")}>Anulează</button>
+                    <button type="button" className="btn btnGold btnSm" disabled={busy || addr.trim().length < 4}
+                      onClick={() => run({ action: "addr", text: addr, ...(c.addr && addr.trim() === c.addr.text ? { lat: c.addr.lat, lng: c.addr.lng } : {}) }, () => setPanel(""))}>Trimite adresa</button></div>
+                </div>
+              )}
+              <div className="cbQuick">
+                <button type="button" className="cbQa" onClick={() => { setPanel(panel === "slot" ? "" : "slot"); setSlot({ date: "", time: "10:00", note: "" }); }}><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M3 10h18M8 3v4M16 3v4" /></svg>Propune o oră</button>
+                <button type="button" className="cbQa" onClick={() => picker.current?.click()}><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6" /></svg>Trimite CF / plan</button>
+                <button type="button" className="cbQa" onClick={() => { setPanel(panel === "addr" ? "" : "addr"); setAddr(c.addr?.text ?? ""); }}><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 22s7-6.5 7-12a7 7 0 1 0-14 0c0 5.5 7 12 7 12z" /><circle cx="12" cy="10" r="2.5" /></svg>Trimite adresa</button>
+                {c.canPick && <button type="button" className="cbQa" onClick={pick}><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M20 6 9 17l-5-5" /></svg>Alege pentru lucrare</button>}
+              </div>
+              <form className="cbSend" onSubmit={(e) => { e.preventDefault(); send(); }}>
+                <input ref={picker} type="file" accept="application/pdf,image/jpeg,image/png,image/webp" hidden onChange={(e) => { choose(e.target.files?.[0]); e.target.value = ""; }} />
+                <button type="button" className="btn btnGhost cbAttach" aria-label="Atașează un fișier" onClick={() => picker.current?.click()}><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m21 12-8.5 8.5a5 5 0 0 1-7-7L14 5a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 8" /></svg></button>
+                <input className="input" aria-label="Mesaj" value={draft} maxLength={2000} onChange={(e) => setDraft(e.target.value)} placeholder="Scrie un mesaj…" />
+                <button type="submit" className="btn btnGold cbSendBtn" aria-label="Trimite" disabled={busy || !draft.trim()}><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M5 12h14M13 6l6 6-6 6" /></svg></button>
+              </form>
+            </>
+          )}
         </div>
       ) : <div className="cbThread cbThreadEmpty"><span className="cbMuted">Alege o conversație.</span></div>}
+    </div>
+  );
+}
+
+function MsgView({ m, end, c, busy, seen, onAccept, onOther }: { m: Msg; end: boolean; c: Conv; busy: boolean; seen: string | null; onAccept: (id: number) => void; onOther: () => void }) {
+  if (m.sys) return <div className="cbSys">{m.body} <small><T>{hm(m.at)}</T></small></div>;
+  const side = m.me ? "isMe" : "them"; // not "me": that is the sidebar's profile block
+  let body: ReactNode = <div className={`cbB ${side}`}>{m.body}</div>;
+  if (m.kind === "slot" && m.meta) {
+    const x = m.meta as unknown as SlotMeta;
+    body = (
+      <div className={`cbB slotC ${side}`}>
+        <div className="cbBHead">Propunere de oră</div>
+        <div className="cbBBody">
+          <b className={x.state === "replaced" ? "old" : ""}>{slotLabel(x.date, x.time)}</b>
+          {x.note && <span>{x.note}</span>}
+          {x.state === "open" && !m.me && <span className="cbActs"><button type="button" className="btn btnGold btnSm" disabled={busy} onClick={() => onAccept(m.id)}>Acceptă</button><button type="button" className="btn btnGhost btnSm" onClick={onOther}>Propune altă oră</button></span>}
+          {x.state === "open" && m.me && <small>Așteaptă răspunsul lui {first(c.peer.name)}</small>}
+          {x.state === "accepted" && <small className="okT"><Check />Acceptată</small>}
+          {x.state === "replaced" && <small>Înlocuită de o propunere nouă</small>}
+        </div>
+      </div>
+    );
+  } else if (m.kind === "file" && m.meta) {
+    const x = m.meta as unknown as FileMeta;
+    body = (
+      <a className={`cbB file ${side}`} href={`/api/colaborari/file/${m.id}`} target="_blank" rel="noopener">
+        <span className="cbFileIco">{x.type === "application/pdf" ? "PDF" : "IMG"}</span>
+        <span><b>{x.name}</b><small>{DOCS.find(([k]) => k === x.doc)?.[1] ?? "Document"} · {size(x.size)}{x.insp_file ? " · atașat la inspecție" : ""}</small></span>
+      </a>
+    );
+  } else if (m.kind === "addr" && m.meta) {
+    const x = m.meta as unknown as AddrMeta;
+    body = (
+      <div className={`cbB file ${side}`}>
+        <span className="cbFileIco pin"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 22s7-6.5 7-12a7 7 0 1 0-14 0c0 5.5 7 12 7 12z" /><circle cx="12" cy="10" r="2.5" /></svg></span>
+        <span><b>{x.text}</b><a href={maps(x)} target="_blank" rel="noopener">Deschide în hărți ↗</a></span>
+      </div>
+    );
+  }
+  return (
+    <>
+      {body}
+      {end && <div className={`cbTm ${side}`}>{seen ? <><Check /><T>Văzut · {hm(seen)}</T></> : <T>{hm(m.at)}</T>}</div>}
+    </>
+  );
+}
+
+/* ---------- a colleague's profile ---------- */
+
+function ColleagueModal({ uid, onClose, flash, onChange }: { uid: string; onClose: () => void; flash: (m: ReactNode) => void; onChange: () => void }) {
+  const [p, setP] = useState<Colleague | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEscape(onClose);
+  useEffect(() => {
+    fetch(`/api/colaborari?profile=${encodeURIComponent(uid)}`, { cache: "no-store" }).then(async (r) => {
+      const d = (await r.json().catch(() => ({}))) as { profile?: Colleague; error?: string };
+      if (r.ok && d.profile) setP(d.profile); else setError(d.error || "Profilul nu este disponibil.");
+    }).catch(() => setError("Profilul nu se poate încărca acum."));
+  }, [uid]);
+  const invite = async () => {
+    if (!p) return;
+    setBusy(true);
+    const r = await fetch("/api/inspectii/colegi", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "invite", user_id: p.id }) }).catch(() => null);
+    const d = ((await r?.json().catch(() => ({}))) ?? {}) as Res;
+    setBusy(false);
+    if (!r?.ok) return flash(d.error || "Invitația nu s-a putut trimite.");
+    setP({ ...p, peerLink: "invited" }); onChange();
+    flash(`Invitația a fost trimisă. Când ${first(p.name)} acceptă, vă puteți da inspecții direct.`);
+  };
+  return (
+    <div className="cbModal" role="dialog" aria-modal="true" aria-labelledby="cbColT" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="cbModalBox" style={{ maxWidth: 640 }}>
+        <div className="cbModalHead">
+          {p ? <Av p={p} size={46} /> : <span className="cbAv" style={{ width: 46, height: 46, borderRadius: 999 }} />}
+          <span className="cbWho"><b id="cbColT">{p?.name ?? "Profilul colegului"}</b><small>{p ? [p.specs, p.legit ? `leg. ANEVAR ${p.legit}` : null, p.base ?? p.county].filter(Boolean).join(" · ") : error || "Se încarcă…"}</small></span>
+          <button type="button" className="cbX" aria-label="Închide" onClick={onClose}>×</button>
+        </div>
+        {p && (
+          <div className="cbModalBody">
+            <div className="cbColStats">
+              <span><b>{p.jobs}</b><small>{p.jobs === 1 ? "lucrare finalizată" : "lucrări finalizate"}</small></span>
+              <span><b>{p.recs}</b><small>{p.recs === 1 ? "recomandare" : "recomandări"}</small></span>
+              <span><b>{p.years ?? "—"}</b><small>experiență în evaluare</small></span>
+            </div>
+            {p.about && <p className="cbNote">„{p.about}”</p>}
+            {p.skills.length > 0 && <div className="cbChips">{p.skills.map((k) => <span key={k} className="cbSkill">{k}</span>)}</div>}
+            {p.experience.length > 0 && (
+              <div className="field">Experiență profesională
+                {p.experience.map((e, i) => <span key={i} className="cbSideRow"><span><b>{e.firm}</b>{e.role ? ` · ${e.role}` : ""}</span><span className="cbMeta">{e.period}</span></span>)}
+              </div>
+            )}
+            {p.notes.length > 0 && (
+              <div className="field">Ce spun colegii
+                {p.notes.map((n, i) => <span key={i} className="cbQuoteRow"><q className="cbQuote">{n.text}</q><small className="cbMeta">{n.by}</small></span>)}
+              </div>
+            )}
+            {p.together.length > 0 && (
+              <div className="field">Lucrări împreună
+                {p.together.map((t) => <span key={t.id} className="cbSideRow"><span><b>{t.title}</b> · {t.city}</span><span className="cbMeta">{t.who === "eu" ? "anunțul tău" : "anunțul lui"}{t.finished_at ? <> · <T>{dm(roDay(t.finished_at))}</T></> : ""}</span></span>)}
+              </div>
+            )}
+            <small className="cbMuted">{[p.driving ? "Permis categoria B" : null, p.travel ? "disponibil pentru deplasări" : null, p.since ? `în Colaborări din ${new Date(p.since).toLocaleDateString("ro-RO", { month: "long", year: "numeric", timeZone: TZ })}` : null].filter(Boolean).join(" · ")}</small>
+          </div>
+        )}
+        {p && p.together.length > 0 && (
+          <div className="cbModalFoot">
+            <span className="cbMuted">{p.peerLink === "active" ? "Sunteți colegi asociați: vă puteți da inspecții direct, din Inspecții." : p.peerLink === "invited" ? "Invitația de colegi asociați e în așteptare." : "Colegii asociați își dau inspecții direct, fără anunț și fără cereri."}</span>
+            {!p.peerLink && <button type="button" className="btn btnGold btnSm" disabled={busy} onClick={invite}>{busy ? "Se trimite…" : `Asociază-te cu ${first(p.name)}`}</button>}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -736,8 +1318,9 @@ function Chat({ s, active, setActive, reload, flash }: { s: State; active: strin
 function useZoneForm(s: State) {
   const z = s.profile;
   return useState(() => ({
-    available: z?.available !== 0, email_notif: z?.email_notif !== 0, address: z?.address ?? "", city: z?.city ?? "", county: z?.county ?? s.me.county ?? "Timiș",
-    zone_mode: (z?.zone_mode ?? "raza") as "raza" | "judet", radius: z?.radius ?? 50, extra: z?.extra ?? [], kinds: z?.kinds ?? (["inspectie", "raport"] as Kind[]),
+    available: z?.available !== 0, email_notif: z?.email_notif !== 0, push_notif: z?.push_notif !== 0, address: z?.address ?? "", city: z?.city ?? SEATS[s.me.county ?? ""] ?? "",
+    county: z?.county ?? s.me.county ?? "Timiș", zone_mode: (z?.zone_mode ?? "raza") as "raza" | "judet", radius: z?.radius ?? 50, extra: z?.extra ?? [],
+    kinds: z?.kinds ?? (["inspectie", "raport"] as Kind[]),
   }));
 }
 
@@ -754,17 +1337,25 @@ function Zones({ s, onSaved, toFeed }: { s: State; onSaved: (m: string) => Promi
   };
   return (
     <div className="cbPage">
-      <div className="cbZoneGrid">
+      <div className="cbFeedGrid">
         <div className="cbCol">
           <section className="cbCard cbRow">
-            <span className="cbCardText"><b>Disponibil pentru colaborări</b><small>Zonele stabilesc ce vezi implicit în „Lucrări ocazionale” și din ce zone primești notificări (în aplicație și, dacă vrei, pe email). Oprit = nu primești notificări, dar vezi în continuare toate anunțurile.</small></span>
+            <span className="cbCardText"><b>Disponibil pentru colaborări</b><small>Zonele stabilesc ce vezi implicit în Anunțuri și din ce zone primești notificări. Oprit = nu primești notificări, dar vezi în continuare toate anunțurile.</small></span>
             <Switch on={f.available} label="Disponibil pentru colaborări" onChange={(v) => setF({ ...f, available: v })} />
           </section>
           {f.available && (
-            <section className="cbCard cbRow">
-              <span className="cbCardText"><b>Primește anunțurile noi și pe email</b><small>Când un coleg postează o lucrare în zonele tale, primești un email cu un link care te duce direct la anunț.</small></span>
-              <Switch on={f.email_notif} label="Primește anunțurile noi și pe email" onChange={(v) => setF({ ...f, email_notif: v })} />
-            </section>
+            <>
+              <section className="cbCard cbRow">
+                <span className="cbCardText"><b>Anunțurile noi și pe email</b><small>Când un coleg postează o lucrare în zonele tale, primești un email cu un link care te duce direct la anunț.</small></span>
+                <Switch on={f.email_notif} label="Anunțurile noi și pe email" onChange={(v) => setF({ ...f, email_notif: v })} />
+              </section>
+              <section className="cbCard cbRow">
+                <span className="cbCardText"><b>Notificări pe telefon</b>
+                  <small>{s.pushReady ? "Anunțurile noi din zonă, cererile la anunțurile tale și mesajele noi îți apar ca notificări în aplicația UVALO de pe telefon."
+                    : "Ai nevoie de aplicația UVALO pe telefon, cu notificările pornite: Inspecții → Setări → Conectează telefonul, apoi în aplicație: Contul meu → Notificări pe telefon."}</small></span>
+                <Switch on={f.push_notif} label="Notificări pe telefon" onChange={(v) => setF({ ...f, push_notif: v })} />
+              </section>
+            </>
           )}
           <section className="cbCard">
             <small className="cbStep">1 · LOCAȚIE DE BAZĂ</small><b className="cbCardTitle">De aici se calculează distanțele</b>
@@ -774,7 +1365,7 @@ function Zones({ s, onSaved, toFeed }: { s: State; onSaved: (m: string) => Promi
               <label className="field">Județ<select className="select" value={f.county} onChange={(e) => setF({ ...f, county: e.target.value, extra: f.extra.filter((x) => x !== e.target.value) })}>{COUNTIES.map((c) => <option key={c}>{c}</option>)}</select></label>
             </div>
             <div className="cbSeg">
-              <button type="button" aria-pressed={f.zone_mode === "raza"} onClick={() => setF({ ...f, zone_mode: "raza" })}>Rază în jurul adresei</button>
+              <button type="button" aria-pressed={f.zone_mode === "raza"} onClick={() => setF({ ...f, zone_mode: "raza" })}>Rază în jurul localității</button>
               <button type="button" aria-pressed={f.zone_mode === "judet"} onClick={() => setF({ ...f, zone_mode: "judet" })}>Tot județul {f.county}</button>
             </div>
             {f.zone_mode === "raza" && <Radius value={f.radius} onChange={(v) => setF({ ...f, radius: v })} />}
@@ -787,24 +1378,20 @@ function Zones({ s, onSaved, toFeed }: { s: State; onSaved: (m: string) => Promi
           <section className="cbCard">
             <small className="cbStep">3 · TIPURI DE LUCRĂRI</small><b className="cbCardTitle">Ce fel de solicitări vrei să primești</b>
             {([["inspectie", "Colegul are nevoie doar de vizita la proprietate"], ["raport", "Preiei dosarul complet: vizita și raportul"]] as [Kind, string][]).map(([k, sub]) => (
-              <label key={k} className="cbKind"><input type="checkbox" checked={f.kinds.includes(k)} onChange={(e) => setF({ ...f, kinds: e.target.checked ? [...f.kinds, k] : f.kinds.filter((x) => x !== k) })} /><span><b>{KINDS[k]}</b><small>{sub}</small></span></label>
+              <label key={k} className="cbKindOpt"><input type="checkbox" checked={f.kinds.includes(k)} onChange={(e) => setF({ ...f, kinds: e.target.checked ? [...f.kinds, k] : f.kinds.filter((x) => x !== k) })} /><span><b>{KINDS[k]}</b><small>{sub}</small></span></label>
             ))}
           </section>
         </div>
         <aside className="cbSide">
-          <div className="cbBox">
-            <small className="cbLabel">ZONE ACTIVE</small>
-            {!f.available ? <span className="cbMuted">Nu primești notificări.</span> : (
-              <>
-                <div className="cbSum"><b>{f.county}{f.city ? ` (bază: ${f.city})` : ""}</b><span>{f.zone_mode === "judet" ? "Tot județul" : `Rază ${f.radius} km`}</span></div>
-                {f.extra.map((j) => <div key={j} className="cbSum"><b>{j}</b><span>Tot județul</span></div>)}
-              </>
-            )}
+          <div className="cbSideCard">
+            <h2>Zona ta</h2>
+            <ZoneMap z={{ ...f, available: f.available ? 1 : 0 }} />
+            <span className="cbMeta">{zoneSummary({ ...f, available: f.available })}</span>
           </div>
           {error && <div role="alert" className="error">{error}</div>}
-          <div className="cbBox dark">
-            <b>{s.feed.filter((p) => p.inZone && !p.own).length} lucrări active în zonele tale</b>
-            <span>Salvează ca să vezi lucrările după noile zone.</span>
+          <div className="cbSideCard dark">
+            <h2>{nr(s.feed.filter((p) => p.inZone && !p.own).length, "lucrare activă", "lucrări active")} în zonele tale</h2>
+            <p>Salvează ca să vezi lucrările după noile zone.</p>
             <div className="cbActs"><button type="button" className="btn btnGold btnSm" disabled={busy} onClick={save}>{busy ? "Se salvează…" : "Salvează"}</button><button type="button" className="linkBtn onDark" onClick={toFeed}>Vezi lucrările →</button></div>
           </div>
         </aside>
@@ -836,7 +1423,7 @@ function ExtraCounties({ home, value, onChange }: { home: string; value: string[
   );
 }
 
-/* ---------- profile ---------- */
+/* ---------- my profile ---------- */
 
 function Specs({ s }: { s: State }) {
   return (
@@ -870,11 +1457,7 @@ function ProfileModal({ s, onClose, onSaved }: { s: State; onClose: () => void; 
   const [f, setF] = useState({ years: z.years ?? "", skills: z.skills, experience: z.experience.length ? z.experience : [{ firm: "", role: "", period: "" }], about: z.about ?? "", driving: !!z.driving, travel: !!z.travel });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
-  }, [onClose]);
+  useEscape(onClose);
   const save = async () => {
     setBusy(true); setError("");
     const r = await call({ action: "profile", ...f });
@@ -886,7 +1469,7 @@ function ProfileModal({ s, onClose, onSaved }: { s: State; onClose: () => void; 
   return (
     <div className="cbModal" role="dialog" aria-modal="true" aria-labelledby="cbProfT" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="cbModalBox">
-        <div className="cbModalHead"><Av p={s.me} size={40} /><span className="cbWho"><b id="cbProfT">Profilul meu de evaluator</b><small>Îl văd autorii anunțurilor la care ceri detalii</small></span><button type="button" className="cbX" aria-label="Închide" onClick={onClose}>×</button></div>
+        <div className="cbModalHead"><Av p={s.me} size={40} /><span className="cbWho"><b id="cbProfT">Profilul meu de evaluator</b><small>{jobsText(s.me.jobs)}{s.me.recs ? ` · ${nr(s.me.recs, "recomandare", "recomandări")}` : ""} · îl văd autorii anunțurilor la care ceri detalii</small></span><button type="button" className="cbX" aria-label="Închide" onClick={onClose}>×</button></div>
         <div className="cbModalBody">
           <div className="cbGrid3">
             <div className="field">Nume<span className="cbRO">{s.me.name}</span></div>
@@ -894,6 +1477,7 @@ function ProfileModal({ s, onClose, onSaved }: { s: State; onClose: () => void; 
             <label className="field">Experiență în evaluare<select className="select" value={f.years} onChange={(e) => setF({ ...f, years: e.target.value })}><option value="">Alege…</option>{YEARS.map((y) => <option key={y}>{y}</option>)}</select></label>
           </div>
           <Specs s={s} />
+          <label className="field">O frază despre tine <small>(o văd autorii anunțurilor)</small><textarea className="textarea" rows={3} maxLength={1200} value={f.about} onChange={(e) => setF({ ...f, about: e.target.value })} placeholder="Tipuri de lucrări, bănci cu care lucrezi, zone…" /></label>
           <div className="field">Experiență profesională
             {f.experience.map((e, i) => (
               <div key={i} className="cbExp">
@@ -910,75 +1494,93 @@ function ProfileModal({ s, onClose, onSaved }: { s: State; onClose: () => void; 
             <div className="cbCard cbRow small"><b>Permis categoria B</b><Switch on={f.driving} label="Permis categoria B" onChange={(v) => setF({ ...f, driving: v })} /></div>
             <div className="cbCard cbRow small"><b>Disponibil pentru deplasări</b><Switch on={f.travel} label="Disponibil pentru deplasări" onChange={(v) => setF({ ...f, travel: v })} /></div>
           </div>
-          <label className="field">Despre tine <small>(opțional)</small><textarea className="textarea" rows={3} maxLength={1200} value={f.about} onChange={(e) => setF({ ...f, about: e.target.value })} placeholder="Tipuri de lucrări, bănci cu care lucrezi, zone…" /></label>
         </div>
         <div className="cbModalFoot">
           <span className={error ? "error" : "cbMuted"}>{error || "Profilul se salvează în contul tău și îl folosești la toate cererile."}</span>
           <button type="button" className="linkBtn" onClick={onClose}>Anulează</button>
-          <button type="button" className="btn btnNavy btnSm" disabled={busy} onClick={save}>{busy ? "Se salvează…" : "Salvează profilul"}</button>
+          <button type="button" className="btn btnGold btnSm" disabled={busy} onClick={save}>{busy ? "Se salvează…" : "Salvează profilul"}</button>
         </div>
       </div>
     </div>
   );
 }
 
-/* ---------- first opening: the settings (the module is on by default, nothing to activate) ---------- */
+/* ---------- first opening: one screen (where, how far, available or not) ---------- */
 
-function Setup({ s, onDone }: { s: State; onDone: (m: string) => Promise<void> }) {
-  const [f, setF] = useZoneForm(s);
-  const [years, setYears] = useState("");
+function Setup({ s, onDone }: { s: State; onDone: (m: string, view?: View) => Promise<void> }) {
+  const [f, setF] = useState({ city: SEATS[s.me.county ?? ""] ?? "", county: s.me.county && COUNTIES.includes(s.me.county) ? s.me.county : "Timiș", zone_mode: "raza" as "raza" | "judet", radius: 50, available: true, email_notif: true });
+  const [geo, setGeo] = useState<{ lat: number; lng: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const finish = async () => {
-    if (f.available && !f.city.trim()) return setError("Scrie localitatea de bază, ca să-ți calculăm zona.");
+  // the base locality as coordinates, to count the posts in the zone while the radius is chosen
+  useEffect(() => {
+    if (!f.city.trim()) { setGeo(null); return; }
+    const t = setTimeout(async () => {
+      const r = await fetch(`/api/colaborari?geo=${encodeURIComponent(f.city.trim())}&county=${encodeURIComponent(f.county)}`, { cache: "no-store" }).catch(() => null);
+      if (r?.ok) setGeo(((await r.json()) as { place: { lat: number; lng: number } | null }).place);
+    }, 450);
+    return () => clearTimeout(t);
+  }, [f.city, f.county]);
+  const zone: ZoneLike = { available: true, kinds: ["inspectie", "raport"], county: f.county, zone_mode: f.zone_mode, lat: geo?.lat ?? null, lng: geo?.lng ?? null, radius: f.radius, extra: [] };
+  const inz = s.feed.filter((p) => !p.own && inZoneOf(p, zone)).map((p) => ({ ...p, d: km(zone, p) })).sort((a, b) => (a.d ?? 1e9) - (b.d ?? 1e9));
+  const save = async (view?: View) => {
+    if (!f.city.trim()) return setError("Scrie localitatea de bază, ca să-ți calculăm zona.");
     setBusy(true); setError("");
-    const r = await call({ action: "profile", ...f, years });
+    const r = await call({ action: "profile", ...f, kinds: ["inspectie", "raport"] });
     setBusy(false);
     if (r.error) return setError(r.error);
-    await onDone(f.available ? "Gata. Primești notificări pentru lucrările din zona ta." : "Gata. Nu primești notificări; îți poți seta zona din „Zone de acoperire”.");
+    await onDone(f.available ? "Gata. Primești notificări pentru lucrările din zona ta." : "Gata. Vezi toate anunțurile, fără notificări; zona o poți porni oricând din „Zone de acoperire”.", view);
   };
+  const n = inz.length;
   return (
     <div className="cbSetup">
-      <div className="cbSetupHead"><span className="cbActivated" title="Evaluatori care folosesc Colaborările"><b>{s.activated}</b> colegi îl folosesc deja</span><small className="cbStep">PRIMA DESCHIDERE</small><h2>Bun venit la Colaborări</h2>
-        <p>Anunțurile le văd doar evaluatorii înregistrați în UVALO. Înainte să începi, spune-ne dacă vrei să colaborezi, completează-ți profilul și alege zona din care primești solicitări. Le poți schimba oricând.</p></div>
-      <section className="cbCard">
-        <small className="cbStep">1 · DISPONIBILITATE</small><b className="cbCardTitle">Vrei să preiei lucrări de la colegi?</b>
-        {([[true, "Da, sunt disponibil pentru colaborări", "Primesc în aplicație notificări pentru lucrările din zona mea."], [false, "Deocamdată doar mă uit", "Văd toate anunțurile, dar nu primesc notificări. Îmi pot seta zona oricând."]] as const).map(([v, l, sub]) => (
-          <label key={String(v)} className="cbOpt"><input type="radio" name="avail" checked={f.available === v} onChange={() => setF({ ...f, available: v })} /><span><b>{l}</b><small>{sub}</small></span></label>
-        ))}
-      </section>
-      <section className="cbCard">
-        <small className="cbStep">2 · PROFIL</small><b className="cbCardTitle">Ce văd colegii când ceri detalii la un anunț</b>
-        <div className="cbGrid3">
-          <div className="field">Evaluator<span className="cbRO">{s.me.name}{s.me.anevar ? ` · ANEVAR ${s.me.anevar}` : ""}</span></div>
-          <label className="field">Experiență în evaluare<select className="select" value={years} onChange={(e) => setYears(e.target.value)}><option value="">Alege…</option>{YEARS.map((y) => <option key={y}>{y}</option>)}</select></label>
+      <div className="cbSetupHead">
+        <div>
+          <small className="cbStep">PRIMA DESCHIDERE · UN SINGUR PAS</small>
+          <h2>Din ce zonă vrei lucrări de la colegi?</h2>
+          <p>Atât ne trebuie ca să-ți arătăm anunțurile potrivite. Județul și specializările le avem din Tabloul ANEVAR; experiența și restul profilului le completezi când ceri detalii prima dată.</p>
         </div>
-        <Specs s={s} />
-        <small className="cbMuted">Experiența profesională, competențele și celelalte detalii le completezi oricând, din „Profilul meu”.</small>
-      </section>
-      <section className="cbCard">
-        <small className="cbStep">3 · ZONA</small><b className="cbCardTitle">De unde primești solicitări</b>
-        {f.available ? (
-          <>
-            <div className="cbGrid3">
-              <label className="field">Adresă de bază <small>(opțional)</small><input className="input" value={f.address} maxLength={160} onChange={(e) => setF({ ...f, address: e.target.value })} placeholder="ex. Str. Paris 12" /></label>
-              <label className="field">Localitate<input className="input" value={f.city} maxLength={80} onChange={(e) => setF({ ...f, city: e.target.value })} placeholder="ex. Timișoara" /></label>
-              <label className="field">Județ<select className="select" value={f.county} onChange={(e) => setF({ ...f, county: e.target.value })}>{COUNTIES.map((c) => <option key={c}>{c}</option>)}</select></label>
-            </div>
-            <Radius value={f.radius} onChange={(v) => setF({ ...f, radius: v })} />
-            <small className="cbMuted">Tot județul, alte județe și tipurile de lucrări le alegi din „Zone de acoperire”.</small>
-          </>
-        ) : <p className="cbNote">Fără zonă nu primești notificări. Vezi în continuare toate anunțurile și îți poți seta zona oricând din „Zone de acoperire”.</p>}
-      </section>
-      <div className="cbSetupFoot">
-        <span className={error ? "error" : ""}>{error || (f.available ? "Primești notificări în aplicație și pe email pentru anunțurile din zona aleasă. Setările le schimbi oricând." : "Nu primești notificări până nu îți setezi zona.")}</span>
-        <button type="button" className="btn btnGold" disabled={busy} onClick={finish}>{busy ? "Se salvează…" : "Salvează și continuă"}</button>
+        <span className="cbActivated"><b>{s.activated}</b> colegi folosesc deja Colaborările</span>
+      </div>
+      <div className="cbSetupGrid">
+        <form className="cbSetupForm" onSubmit={(e) => { e.preventDefault(); save(); }}>
+          <div className="cbGrid2">
+            <label className="field">Localitatea de bază<input className="input" value={f.city} maxLength={80} onChange={(e) => setF({ ...f, city: e.target.value })} placeholder="ex. Timișoara" />
+              <small className="cbMuted">{s.me.county && f.city === SEATS[s.me.county] ? "precompletată din județul tău; o poți schimba" : "de aici se calculează distanțele"}</small></label>
+            <label className="field">Județ<select className="select" value={f.county} onChange={(e) => setF({ ...f, county: e.target.value, city: f.city === SEATS[f.county] ? SEATS[e.target.value] ?? "" : f.city })}>{COUNTIES.map((c) => <option key={c}>{c}</option>)}</select></label>
+          </div>
+          <div className="cbSeg wide">
+            <button type="button" aria-pressed={f.zone_mode === "raza"} onClick={() => setF({ ...f, zone_mode: "raza" })}>Rază în jurul localității</button>
+            <button type="button" aria-pressed={f.zone_mode === "judet"} onClick={() => setF({ ...f, zone_mode: "judet" })}>Tot județul</button>
+          </div>
+          {f.zone_mode === "raza" && <Radius value={f.radius} onChange={(v) => setF({ ...f, radius: v })} />}
+          <label className="cbChk"><input type="checkbox" checked={f.available} onChange={(e) => setF({ ...f, available: e.target.checked })} /><span><b>Sunt disponibil pentru colaborări.</b><small>Primesc notificări pentru lucrările din zonă. Debifat = văd anunțurile, fără notificări.</small></span></label>
+          {f.available && <label className="cbChk"><input type="checkbox" checked={f.email_notif} onChange={(e) => setF({ ...f, email_notif: e.target.checked })} /><span><b>Primesc anunțurile noi și pe email.</b><small>Un email cu link direct la anunț, când un coleg postează în zona ta.</small></span></label>}
+          {error && <div role="alert" className="error">{error}</div>}
+          <div className="cbSetupFoot">
+            <button type="submit" className="btn btnGold cbBig" disabled={busy}>{busy ? "Se salvează…" : !f.available ? "Vezi anunțurile" : n === 0 ? "Salvează și vezi anunțurile" : n === 1 ? "Vezi anunțul din zonă" : `Vezi cele ${n} anunțuri din zonă`}</button>
+            <button type="button" className="linkBtn" disabled={busy} onClick={() => save("settings")}>Alte județe și tipurile de lucrări le setez acum</button>
+          </div>
+        </form>
+        <aside className="cbSide">
+          <div className="cbSideCard">
+            <h2>În zona asta, acum</h2>
+            <b className="cbBigNum">{nr(n, "lucrare activă", "lucrări active")}</b>
+            {inz.slice(0, 3).map((p) => (
+              <div key={p.id} className="cbSideRow"><span><b>{p.title}</b><small>{p.city} · {dueInfo(p.due).short.toLowerCase()}</small></span><span className="cbMeta">{distText(p.d) ?? ""}</span></div>
+            ))}
+            <span className="cbMeta">{f.zone_mode === "raza" ? "Cifra se schimbă cu raza aleasă." : `Toate anunțurile din județul ${f.county}.`}</span>
+          </div>
+          <div className="cbSideCard">
+            <h2>Așa te văd colegii când ceri detalii</h2>
+            <div className="cbPreviewWho"><Av p={s.me} size={40} /><span><b>{s.me.name}</b><small>{[s.me.specs.join(", "), s.me.anevar ? `leg. ANEVAR ${s.me.anevar}` : null, s.me.county].filter(Boolean).join(" · ")}</small></span></div>
+            <span className="cbMeta cbTopLine">Experiența și o frază despre tine se cer la prima cerere de detalii, nu acum.</span>
+          </div>
+        </aside>
       </div>
     </div>
   );
 }
-
-
 
 /* ---------- after activation: recommend colleagues ---------- */
 

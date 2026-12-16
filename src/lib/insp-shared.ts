@@ -75,6 +75,8 @@ export type InspRow = {
   org_id?: string | null; assign_state?: string | null; org_name?: string | null; place?: "home" | "collab"; firm?: string | null; ro?: number; owner_av?: number; assignee_av?: number; assignee_name: string | null; assignee_kind: AssignKind; finished_at: string | null; photos: number; test: number; redo_note?: string | null;
   /** phone: the name of the colleague who prepared it, when it came from an associated colleague or from a Colaborări post (not from a firm) */
   peer?: string | null;
+  /** the list on the web: an active Colaborări post looks for a colleague for it — how many colleagues asked for details */
+  post_n?: number | null;
   redo_prev_at?: string | null; redo_keep_sig?: number; signed_name?: string | null; signed_at?: string | null;
   /** the sheet as a record of the property: number and date given when it starts being filled in; rev = +1 at each deletion */
   sheet_no?: string | null; sheet_at?: string | null; sheet_rev?: number;

@@ -1,7 +1,7 @@
 // Home page, Colaborări: a preview for those who activated it (posts in their zones, their own post, messages,
 // notifications) and a launch banner for those who may use it and have not activated it yet.
 import type { CollabState } from "@/lib/collab";
-import type { Kind } from "@/lib/collab-shared";
+import { openMine, type Kind } from "@/lib/collab-shared";
 import { CollabArt } from "./CollabArt";
 import { nr } from "@/lib/plural";
 
@@ -40,7 +40,7 @@ export function CollabHome({ s }: { s: CollabState }) {
   const z = s.profile!;
   const zone = s.feed.filter((p) => p.inZone && !p.own).sort((a, b) => b.created_at.localeCompare(a.created_at));
   const posts = zone.slice(0, 3);
-  const mine = s.mine.find((p) => p.status === "active") ?? s.mine.find((p) => p.status === "inlucru") ?? null;
+  const mine = openMine(s.mine)[0] ?? null; // the one with new requests first
   const convs = [...s.convs].sort((a, b) => b.unread - a.unread || b.last_at.localeCompare(a.last_at)).slice(0, 2);
   const unread = s.convs.reduce((n, c) => n + c.unread, 0);
   const notifs = s.notifs.slice(0, 3);
@@ -78,7 +78,9 @@ export function CollabHome({ s }: { s: CollabState }) {
                   <span className="line">{fee(p.budget)}</span>
                 </span>
               </span>
-              {p.myRequest
+              {p.myRequest === "respins" || p.myRequest === "inchis"
+                ? <a className="hcDone" href={`/colaborari?post=${p.id}`}>Cerere închisă</a>
+                : p.myRequest
                 ? <a className="hcDone" href={`/colaborari?post=${p.id}`}>✓ Detalii cerute</a>
                 : <a className="btn btnGold btnSm hcGo" href={`/colaborari?post=${p.id}`}>Vreau detalii</a>}
             </article>
@@ -88,7 +90,7 @@ export function CollabHome({ s }: { s: CollabState }) {
 
         <div className="hcSide">
           {mine ? (
-            <a className="hcBox hcCard" href="/colaborari?view=mine">
+            <a className="hcBox hcCard" href={`/colaborari?view=mine&post=${mine.id}`}>
               <span className="hcCardHead"><small>ANUNȚUL TĂU</small><span className={`cbSt ${ST[mine.status]?.[1] ?? ""}`}>{ST[mine.status]?.[0] ?? mine.status}</span></span>
               <b>{mine.title}</b>
               <span className="hcReqs">

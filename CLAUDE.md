@@ -489,19 +489,44 @@ Timișoara (`COMPANY` în `src/components/LegalPage.tsx`). UVALO e un produs sep
   mărimea cardului). Migrația 0030 `orgs.staff_create`: bifa „Angajații pot crea inspecții pentru birou de pe telefon” (grupul Angajați din
   „Firma mea”, acțiunea `staff_create`) → `phoneFirms()` în `/api/m/state` (`firms`) → la „Inspecție nouă” pe telefon „Pentru: Contul meu /
   Firma X” (`for_org` la `/api/m/new`, verificat; `saveInspection(..., { orgId })`). Creditele pe birou vin la pricing.
-- **Tab-ul Colaborări pe telefon** (`src/components/mobile/MobileCollab.tsx`, același API `/api/colaborari` ca pe web, deci același mod / acces):
-  `/api/m/state` dă `collabOn` (modulul în `c.modules`) și `app` (`origin()`, pentru linkurile spre web); fără acces → „În curând”. File:
-  **Anunțuri** (feed fără ale mele; „În zonele mele” / „Toate”; cardul se deschide cu descrierea, autorul și „Vreau detalii” + mesaj opțional,
-  confirmare în afara zonei; cererea făcută → „Ai cerut detalii” + „Retrage cererea”), **Ale mele** (starea, cei care au cerut detalii: „Deschide
-  conversația” / „Mesaje”, „Alege”; Arhivează / Restaurează, Șterge, „Modifică pe web”), **Mesaje** (conversațiile cu necitite; chatul `Chat`:
-  `GET ?conv=` la 8 s, `message`, Sună / Email după deschiderea conversației) și **+ Postează** (tip, proprietate, localitate, județ, specializare,
-  termen, buget gol = de stabilit, descriere, titlu → `post`, apoi „Ale mele”). Fără profil: cardul „Activează-ți profilul” cu link spre web
-  (profilul și zonele rămân pe web). Stiluri `.mc*`.
-  Distanța față de telefon: `collabState` dă și `lat`/`lng` ale anunțului (localitatea geocodată); tab-ul cere locația la deschidere și arată
-  pe fiecare card „N km de tine” (`.mcDist`, în linie dreaptă; + „km de baza ta” din profil), cu butonul „Cele mai apropiate” (sortare).
-- **Colaborările nu se „activează”**: modulul e pornit implicit (după mod); la prima deschidere a filei se cer setările ca până acum (`Setup`: disponibilitate,
-  profil, zonă), titlul „PRIMA DESCHIDERE”, butonul „Salvează și continuă”; pe Acasă bannerul spune „Deschide Colaborările”, „N colegi îl folosesc deja”;
-  pe telefon „Setează-ți profilul de Colaborări”. Nicăieri textul „Activează Colaborările”.
+- **Tab-ul Colaborări pe telefon** (16 dec 2026, rescris după canvasul de revizuire UX/UI al Colaborărilor, planșele MobileFeed / MobileDetail /
+  MobileMine; `src/components/mobile/MobileCollab.tsx`, același API `/api/colaborari` ca pe web, deci același mod / acces; stiluri `.mc*`):
+  `/api/m/state` dă `collabOn` (modulul în `c.modules`), `collabNew` (notificările Colaborări necitite = bulina aurie de pe „Colaborări” din meniul de jos,
+  actualizată și de tab prin `onCount`) și `app` (`origin()`, pentru linkurile spre web); fără acces → „În curând”. **Toată navigarea e în istoricul
+  aplicației**: vederea `{v: "collab", c: CView}` (`CView = {tab, mt, hl, sub}`; `tab` = feed / mine / chat / new, `mt` = posts / req / done, `sub` = ecranul
+  deschis peste tab: anunț `post`, conversație `conv`, zona `zone`, notificări `notifs`, editare `edit`, profilul unui coleg `profile`), deci Înapoi-ul
+  telefonului închide ecranul de deasupra; cât e deschis un ecran `sub`, meniul de jos se ascunde. Starea se ține în `localStorage` `collab-state`
+  (apare imediat, apoi se reîmprospătează; la 30 s cât e deschis tab-ul), anunțurile salvate în `collab-saved`; la întoarcerea dintr-un ecran se
+  reîncarcă starea și se revine la poziția din listă. **Anunțuri**: chip-urile În zonele mele · N / Toate / Cele mai apropiate / Salvate · N (semnul de
+  salvare e sus în ecranul anunțului), cardul (tip, termen
+  colorat, titlu, localitatea · distanța, buget / de stabilit, autorul, „Văzut” = cardurile ≥ 60% pe ecran, trimise câte câteva cu acțiunea `seen`) →
+  **ecranul anunțului** (`PostScreen`: bara lipicioasă `.mcTopBar`, rândurile Unde / Termen / Buget / Lucrare, descrierea, autorul cu „Profil”, harta zonei
+  spre Google Maps, pașii cererii mele; jos `.mbFoot`: mesajul pentru autor + la prima cerere chip-urile experienței (`YEARS`), rândul „în afara zonei” cu
+  „Adaug județul”, „Vreau detalii”; „doar mă uit” → ecranul zonei, apoi cererea). **Ale mele** (`Mine`, chip-urile Postările mele / Cereri trimise /
+  Finalizate): pașii anunțului, întrebarea de expirare („Lucrarea s-a rezolvat?” → Marchează finalizată / Prelungește / Arhivează), nota de arhivare
+  automată, colegul ales + inspecția, candidații (`Cand`: profilul, mesajul, „Deschide conversația”, „Nu de data asta”, „Alege”), „Marchează finalizată”
+  cu „Cum a mers?” (`Review`), „Prelungește” (termen nou); cererile trimise cu pașii lor (`ReqSteps`) și „Retrage”; finalizatele cu nota dată.
+  **Mesaje** (`Convs`, „Doar necitite”) → **chatul** (`ChatScreen`): bara `.mbBar` cu „Sună” (după deschiderea conversației), banda cu anunțul și starea,
+  după o lucrare finalizată împreună banda `.mcTie` „Ați finalizat N lucrări împreună” + „Asociază-te cu X” (invitație la colegi asociați,
+  `/api/inspectii/colegi`; ascunsă dacă sunteți deja colegi), separatoare pe zile, mesajele grupate, „Văzut”, acțiunile rapide
+  Propune o oră (`slot`, cardul cu Acceptă / Propune altă oră) · Trimite CF / plan (`/api/colaborari/file`, pozele micșorate la 2400 px; „se atașează la
+  inspecție”) · Trimite adresa (`addr`, cu harta), polling la 8 s. **+ Postează** (`PostForm`, și editarea `EditScreen`). Plus ecranul zonei
+  (`ZoneScreen`: localitatea, rază / tot județul, numărul de anunțuri din zonă calculat pe loc prin `?geo=`, disponibil / push / email), notificările
+  (`NotifScreen`) și profilul colegului (`ProfileScreen`, `?profile=`: specializări, experiență, lucrări, recomandări, lucrările făcute împreună,
+  „Asociază-te cu X” = invitație la colegi asociați). Fără profil: cardul „Din ce zonă vrei lucrări de la colegi?” + „Alege zona” (ecranul zonei,
+  un singur pas); „doar mă uit”: cardul „Doar te uiți” + „Sunt disponibil”. Distanța față de telefon: tab-ul cere locația la
+  deschidere și arată „N km de tine” (în linie dreaptă; altfel „km de baza ta” din profil).
+  **Legături din notificările push** (deschid aplicația cu query-ul, `MobileApp` îl citește la pornire): `/?collab=feed&post=<id>` (anunț nou în zonă),
+  `/?collab=mine&post=<id>` (cerere la anunțul meu, întrebarea de expirare), `/?collab=chat&conv=<id>` (contactat, mesaj nou, oră acceptată),
+  `/?open=<inspecție>` (ales pentru o lucrare cu inspecție). Pe Acasă (telefon), invitațiile la colegi asociați primite (`peerInvites` din `/api/m/state`)
+  apar ca carduri `.mbInvite` cu Refuz / Accept (`POST /api/inspectii/colegi {action: accept|decline}`).
+- **Colaborările nu se „activează”**: modulul e pornit implicit (după mod); la prima deschidere a filei pe web, `Setup` = **un singur pas** („PRIMA DESCHIDERE ·
+  UN SINGUR PAS”, „Din ce zonă vrei lucrări de la colegi?”): localitatea de bază (precompletată cu reședința județului din `SEATS`), județul, rază / tot
+  județul, „Sunt disponibil” + email; în dreapta „În zona asta, acum” = câte lucrări active intră în zona aleasă, calculat pe loc (localitatea geocodată
+  prin `GET /api/colaborari?geo=&county=`) și „Așa te văd colegii”. Butonul spune câte anunțuri vezi („Vezi cele N anunțuri din zonă”); „Alte județe și
+  tipurile de lucrări le setez acum” duce la Zone de acoperire. Experiența și fraza despre mine se cer **la prima cerere de detalii**, nu la prima
+  deschidere. Pe Acasă bannerul spune „Deschide Colaborările”, „N colegi îl folosesc deja”; pe telefon primul pas e ecranul zonei. Nicăieri textul
+  „Activează Colaborările”.
 - „În curând: Colaborări” (card pe Acasă, meniu) doar pentru evaluatori fără acces cât timp modul ≠ `on`; niciodată pentru nonevaluatori.
 - **Colegi asociați** (15 dec 2026; migrația 0047 `peer_links`, logica în `src/lib/peers.ts`, API `/api/inspectii/colegi` GET `?q=` / POST `{action}`,
   pagina **Inspecții → Setări → „Colegi asociați”** = `/inspectii/colegi`, componenta `PeerLinks`): doi **evaluatori cu cont propriu** (legitimație
@@ -545,20 +570,59 @@ Timișoara (`COMPANY` în `src/components/LegalPage.tsx`). UVALO e un produs sep
   `context()` adaugă `colaborari` în `c.modules` după mod; `c.collab` = modul.
 - **Date de test**: tot ce se scrie cât timp modul ≠ `on` are `test = 1` (tabelele `collab_*`, migrația 0016); butonul
   „Șterge datele de test” (`/api/admin/colaborari`, `purgeTest`) le șterge, cu tot ce depinde de ele. Evenimentele rămân.
-- Logica în `src/lib/collab.ts` (+ `collab-shared.ts` pentru browser), API unic `/api/colaborari` (GET = starea paginii,
-  `?conv=` = mesajele; POST `{action}`: profile, post, request, withdraw, open_chat, pick, status, message, read),
-  pagina `src/components/Colaborari.tsx` (feed, Anunțurile mele, Mesaje cu polling 6 s, Zone de acoperire, profil,
-  activare în 3 pași).
-- Reguli: anunț nou → notificări în aplicație (și email, vezi mai jos) pentru profilurile cu zona potrivită (`inZone`: județul de bază cu rază
+- Logica în `src/lib/collab.ts` (+ `collab-shared.ts` pentru browser: județe, `SEATS`, `KINDS`, `YEARS`, `RATINGS`, `dueInfo`, `inZoneOf`, `km`), API unic
+  `/api/colaborari`: GET = starea paginii (`collabState`), `?conv=` = mesajele + `seen` (când a citit celălalt), `?profile=<user>` = profilul unui coleg
+  (`colleagueProfile`: doar între cei cu o conversație / o cerere / autorul unui anunț activ; fără contact; frazele recomandărilor cu numele autorului,
+  niciodată emailul), `?geo=<localitate>&county=` = coordonatele localității de bază (`placeOf`); POST `{action}`: profile, post, edit, delete, request,
+  withdraw, refuse, open_chat, pick, status, finish, review, extend, seen, message, slot, accept_slot, addr, read. Fișierele din chat:
+  `POST /api/colaborari/file` (multipart `conv_id`, `doc` = cf / releveu / doc, `file`: PDF / JPG / PNG / WEBP ≤ 15 MB, R2 `FILES` cheia
+  `collab/<conversație>/<id>.<ext>`) și `GET /api/colaborari/file/<mesaj>` (doar cei doi din conversație și super-adminii).
+  Pagina web `src/components/Colaborari.tsx` (16 dec 2026, rescrisă după canvasul de revizuire UX/UI, planșele Main / Feed / Card / Mine / Chat / Setup /
+  Flow; stiluri `.cb*`): antetul cu clopoțelul (notificările), Zone de acoperire, profil, „+ Publică anunț”; filele Anunțuri / Anunțurile mele / Mesaje
+  (+ „Angajare” în curând). **Feed**: chip-urile „Zonele mele · <rezumat>” / „Toate zonele”, tipurile, tipul proprietății, specializarea, sortarea (cele mai
+  noi / cele mai apropiate / termenul); sus anunțurile mele active cu cererile noi; cardul `PostCard` (tip, vechime, „În afara zonei”, termenul colorat
+  `dueInfo`, titlu, localitatea · distanța, proprietate · specializare, buget / „Onorariu de stabilit”, descrierea pe 3 rânduri + „mai mult”, autorul;
+  „Vreau detalii” → `Apply` în card: mesajul + la prima cerere experiența și fraza despre mine; în afara zonei rândul „Adaug <județ>” / „Cer detalii
+  oricum”; contactat → „Autorul te-a contactat” + ultimul mesaj); în dreapta „Rezumatul tău”, „Zona ta” (schița razei), „Ai o lucrare de dat?” (cu
+  timpul median până la prima cerere, `firstReplyHours`, doar dacă există). **Anunțurile mele** (`Mine`: Postările mele / Detalii cerute / Finalizate; postările
+  ordonate după ce cer atenție — `byNeed`: întrebarea de expirare, cererile noi, active / în lucru / arhivate): pașii lucrării (`Steps`), „Publicat … · văzut de N colegi”, cererile cu profilul (`ColleagueModal`), „Deschide conversația”, „Nu de data asta”, „Alege
+  pentru lucrare”; întrebarea de expirare, „Prelungește”, „Marchează finalizată” + „Cum a mers cu X?” (`ReviewBox`); cererile trimise cu pașii lor
+  (`ReqTimeline`). **Mesaje** (`Chat`, polling 6 s; starea paginii la 30 s): lista conversațiilor, chatul cu cardurile speciale și acțiunile rapide
+  Propune o oră / Trimite CF / plan / Trimite adresa, „Văzut”. `?view=mine&post=<id>` deschide fila potrivită (finalizat → Finalizate, cererea mea →
+  Detalii cerute, altfel Postările mele) și evidențiază anunțul.
+- **Migrația 0048** (Colaborări v2): `collab_views` (cine a văzut anunțul în listă, un rând pe persoană; autorul nu se numără → „văzut de N colegi”),
+  `collab_reviews` (un rând pe anunț: `by_id` = autorul, `user_id` = colegul ales, `rating` good / ok / bad, `note`), `collab_posts.finished_at`,
+  `expire_asked_at`, `auto_archived_at`, `collab_requests.decided_at`, `collab_messages.kind` / `meta` (mesajele speciale), `collab_profiles.push_notif`.
+  Stările anunțului: `active` → `inlucru` (ales cineva) → `finalizat`; plus `archived` și `deleted`. Stările cererii: `nou` → `contactat` (conversația
+  deschisă) → `ales`; `respins` („Nu de data asta”, `refuse`: colegul primește o notificare politicoasă, fără text liber), `inchis` (autorul a ales pe
+  altcineva sau a finalizat lucrarea; răspuns automat), `retras` (colegul și-a retras cererea; o poate cere din nou).
+- Reguli: anunț nou → notificări în aplicație, push și email pentru profilurile cu zona potrivită (`inZone`: județul de bază cu rază
   sau tot județul, plus județele suplimentare; fără coordonate contează tot județul). Coordonatele vin din Google
   Geocoding (`GOOGLE_MAPS_KEY`); fără cheie, distanțele lipsesc. Onorariu implicit „de stabilit”, sumă = „Buget”.
-  Telefonul/emailul apar doar după ce autorul deschide conversația. „Alege pentru lucrare” → `inlucru` (iese din feed),
-  apoi Arhivează / Restaurează. Specializările vin din `users.specs` (Tablou ANEVAR), nu se editează.
+  Telefonul/emailul apar doar după ce autorul deschide conversația. „Alege pentru lucrare” (doar după ce conversația e deschisă) → `inlucru`
+  (iese din feed), celelalte cereri `inchis`, apoi Arhivează / Restaurează / Marchează finalizată. Specializările vin din `users.specs` (Tablou ANEVAR), nu se editează.
+- **Mesajele speciale din chat** (`collab_messages.kind`): `slot` = „Propune o oră” (ziua de azi încolo + ora + o notă; cardul cu Acceptă / Propune
+  altă oră; o propunere nouă o înlocuiește pe cea deschisă, `state` open / accepted / replaced); `file` = CF / plan / document; `addr` = adresa cu link
+  spre hartă. **Legătura cu inspecția din spatele anunțului**: ora acceptată programează inspecția (`scheduleInsp`, doar cât e `prog` / `plan`; jurnal
+  „ora stabilită în Colaborări”), iar actele trimise de autor sau de colegul ales se atașează la inspecție (copie proprie în R2, `insp_files` cu
+  `meta.from = colaborari`, jurnal „Document adăugat din Colaborări”). La „Alege” (`toInspection`) se aplică ora deja acceptată și actele trimise înainte.
+- **Sfârșitul lucrării**: „Marchează finalizată” (`finish`) → `finalizat` + „Cum a mers?”: `good` = „Excelent, aș lucra din nou” (recomandare, colegul
+  primește notificare), `ok` = „Bine”, `bad` = „Au fost probleme” (**doar echipa UVALO**: email super-adminilor cu link spre
+  `/admin/instrumente/colaborari#probleme`, colegul nu vede nimic); se poate răspunde și mai târziu (`review`). Pe profilul colegului: lucrări
+  finalizate, recomandări, frazele de la good / ok, lucrările făcute împreună și starea colegilor asociați.
+- **Expirarea** (`collabExpiry`, chemată de `/api/m/cron` la 15 minute): la 7 zile după termen (fără termen: la 30 de zile de la publicare) autorul e
+  întrebat „Lucrarea s-a rezolvat?” (notificare + push: Marchează finalizată / Prelungește / Arhivează); fără răspuns în alte 7 zile anunțul se arhivează
+  singur (`auto_archived_at`, notificare). „Prelungește” (`extend`, termen nou) golește întrebarea și readuce anunțul arhivat automat; un termen nou
+  la editare repornește expirarea.
+- **Notificări push** (prin abonările aplicației de inspecții, `pushTo`, doar cu `collab_profiles.push_notif = 1`): anunț nou în zonă, cerere de detalii la
+  anunțul meu, „Te-a contactat”, „Ai fost ales” (spre inspecție dacă există), mesaj nou, oră acceptată, întrebarea de expirare; legăturile spre ecranele
+  din aplicația de telefon sunt descrise la „Tab-ul Colaborări pe telefon”.
 - Profil „doar mă uit” (`available = 0`) + „Vreau detalii” → fereastra `AvailModal`: activează disponibilitatea și cere
   zona, apoi deschide cererea. Meniul arată la „Colaborări” un contor roșu (`relevantCount`, `.navCount`): anunțurile active din
   zonele persoanei, fără ale ei (0 pentru „doar mă uit”).
-- „Toate zonele”: anunțurile din afara zonelor au eticheta roșie „În afara zonei” (fără notificări de acolo); „Vreau detalii” pe ele cere
-  confirmare (`cbWarnOut`: „Ești sigur…? În zonele tale nu ai selectat acoperire în județul X”), cu opțiunea „Adaugă județul X în zone”.
+- „Toate zonele”: anunțurile din afara zonelor au eticheta roșie „În afara zonei” (fără notificări de acolo); „Vreau detalii” pe ele arată în card
+  un rând (`.cbOutLine`: „<Județ> nu e în zonele tale. Ceri detalii oricum?”) cu „Adaug <județ>” (județul intră în zone) și „Cer detalii oricum”
+  (fără fereastră de confirmare; la fel pe telefon).
 - Autorul își poate **edita** (`edit` → `editPost`, fereastra `EditPost`) sau **șterge** (`delete` → `deletePost`) anunțul din „Postările mele”.
   Ștergerea e logică (`status = 'deleted'`): iese din feed și din listă, conversațiile rămân cu „Anunț șters de autor” + mesaj de sistem;
   la ambele, cei care au cerut detalii primesc notificare în aplicație. Evenimente `post_edit`, `post_delete`.
@@ -572,11 +636,25 @@ Timișoara (`COMPANY` în `src/components/LegalPage.tsx`). UVALO e un produs sep
   Imaginea = `CollabArt` (`src/components/CollabArt.tsx`, și în email). „N colegi l-au activat deja” (`activatedCount`, minimum 20) pe banner și în
   pagina de activare. Fără splash de lansare; după activare apare o dată (localStorage) `RecommendSplash`: îndeamnă la „Recomandă unui coleg”
   (`Referral variant="button"`). Meniul: „NOU” până la activare, apoi contorul roșu; pe telefon
-  Colaborări intră în meniul de jos. `/colaborari` primește `?view=mine|chat|settings`, `?conv=`, `?compose=1`, `?post=`.
+  Colaborări intră în meniul de jos. `/colaborari` primește `?view=mine|chat|settings`, `?conv=`, `?compose=1`, `?post=` (în feed; cu `view=mine` = anunțul
+  meu), `?insp=`. Cardul de pe Acasă și „Anunțul tău” duc la `/colaborari?view=mine&post=<id>`; o cerere închisă apare „Cerere închisă”.
+- **Acasă nouă** (`HomeDash`): în „Necesită atenția ta” — cererile noi (`status = nou`) la anunțurile mele active („Răspunde” → `?view=mine&post=`) și
+  **„Lucrarea s-a rezolvat?”** (auriu) pentru anunțurile cu întrebarea de expirare; activitatea Colaborări duce în fila potrivită (`collabHref`); anunțurile
+  din zonă arată „în localitatea ta” / „N km de baza ta”.
+- **Lista de inspecții** (`InspList`): o inspecție cu anunț activ în Colaborări sau dată unui „coleg din Colaborări” încă neales arată la inspector
+  „Așteaptă un coleg · N cereri” (sau „anunț activ” / „coleg din Colaborări · de ales”, `.ixWho.ask` / `.inWait.ask`); `InspRow.post_n` = numărul
+  cererilor la anunțul activ al inspecției (`listInspections`, o interogare cu JOIN, fără liste IN mari).
 - Admin → Instrumente → Colaborări: „Cine a activat Colaborările” (profilurile) și „Anunțul de lansare”: abonații „Anunță-mă la lansare”
   (`launchSubscribers`) + butonul care trimite o dată emailul „Colaborările sunt aici” (`sendLaunchEmails`, imagine `public/email/colaborari-lansare.png`,
   link de autentificare 7 zile; eveniment `colaborari`/`launch_mail` pe destinatar), doar celor cu acces în modul curent și fără profil.
-- Evenimente `colaborari`: `page`, `profile`, `post`, `request`, `open_chat`, `pick`, `post_status` (meta `{test:1}` în test).
+  Secțiunea **„Lucrări și note”** (`#probleme`): lucrările active / în lucru / finalizate / arhivate automat / cu întrebarea de expirare, notele
+  (excelent / bine / au fost probleme, cât la sută au și o frază) și tabelul „Au fost probleme” (`collabProblems`: lucrarea, autorul și ce a spus,
+  colegul ales, data; doar pentru echipă).
+- `merge.ts`: unirea mută `collab_views` (dublurile se șterg) și `collab_reviews` (`by_id` / `user_id`); ștergerea contului șterge vizualizările și
+  notele persoanei și pe cele de la anunțurile ei, înainte de anunțuri. `purgeTest` acoperă tabelele noi și fișierele din chat.
+- Evenimente `colaborari`: `page`, `profile`, `post`, `post_edit`, `post_delete`, `request`, `refuse`, `open_chat`, `pick`, `post_status`, `finish`
+  și `review` (meta `{rating}`), `extend`, `slot`, `accept_slot`, `addr`, `file` (meta `{doc}`); mesajele, vizualizările și citirile nu se numără
+  (meta `{test:1}` în test).
 
 ## Inspecții (`/inspectii`, modulul `inspectii`) — lansat pentru toți
 
