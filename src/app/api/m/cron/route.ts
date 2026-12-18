@@ -1,6 +1,7 @@
 import { getDb } from "@/lib/db";
 import { notifyUser, once } from "@/lib/webpush";
 import { collabExpiry } from "@/lib/collab";
+import { jobsCron } from "@/lib/jobs";
 
 // Called every 15 minutes by the worker's schedule (worker.ts → scheduled), with the key it keeps in app_settings ("cron_key").
 // Sends the phone reminders: an hour before each scheduled inspection, and in the morning the day's inspections.
@@ -44,5 +45,7 @@ export async function POST(req: Request) {
   }
   await db.prepare("DELETE FROM insp_push_sent WHERE at < ?").bind(new Date(Date.now() - 30 * 864e5).toISOString()).run();
   const collab = await collabExpiry(db).catch(() => null);
-  return Response.json({ ok: true, sent, collab });
+  // Angajare: the deadline question, closing 7 days after it, the interview reminders, the 8:00 summaries and the cleaning
+  const jobs = await jobsCron(db, local(new Date())).catch((e) => { console.error("[jobs cron]", e); return null; });
+  return Response.json({ ok: true, sent, collab, jobs });
 }

@@ -62,6 +62,8 @@ export async function AppShell(props: { c: Ctx; active: Key; title: string; subt
     ...(inspLive ? [{ key: "inspectii" as const, label: "Inspecții", href: "/inspectii", icon: "insp" as const, count: inspN, gold: true }] : []),
     // Colaborări: only for those allowed in its current mode (Test: the chosen people; Activ: everyone).
     ...(c.modules.includes("colaborari") ? [{ key: "colaborari" as const, label: "Colaborări", href: "/colaborari", icon: "collab" as const, count: collabN, isNew: collabNew }] : []),
+    // Angajare without Colaborări (e.g. an assistant without an ANEVAR card): the job ads on their own
+    ...(!c.modules.includes("colaborari") && c.modules.includes("angajare") ? [{ key: "colaborari" as const, label: "Angajare", href: "/colaborari?view=jobs", icon: "collab" as const }] : []),
     { key: "instrumente", label: "Instrumente", href: "/instrumente", icon: "tools" },
   ];
   const current = (k: Key) => (k === "instrumente" ? TOOL_KEYS.includes(props.active) : props.active === k) ? "page" as const : undefined;

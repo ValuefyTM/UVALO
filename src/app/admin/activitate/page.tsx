@@ -96,7 +96,7 @@ export default async function AdminActivity({ searchParams }: { searchParams: Pr
           <DayBars days={days} label={`Acțiunile lui ${who.n.split(" ")[0]} pe zi, ultimele ${DAYS} de zile`} />
           <div className="cols">
             <ToolBars rows={tools} title={`Instrumente folosite (${DAYS} de zile)`} showPeople={false} />
-            <CountTable title={`Ce a făcut (${DAYS} de zile)`} rows={acts.filter((a) => a.module !== "admin").map((a) => [`${actionLabel(a.action)} · ${moduleName(a.module)}`, a.n])} head={["Acțiune", "De câte ori"]} empty="Nicio activitate." />
+            <CountTable title={`Ce a făcut (${DAYS} de zile)`} rows={acts.filter((a) => a.module !== "admin").map((a) => [`${actionLabel(a.action, a.module)} · ${moduleName(a.module)}`, a.n])} head={["Acțiune", "De câte ori"]} empty="Nicio activitate." />
           </div>
           <div className="cols">
             <UatCountTable title={`Localități (${DAYS} de zile)`} rows={uats} countyOf={countyOf} empty="Niciun plan deschis." />
@@ -129,7 +129,7 @@ export default async function AdminActivity({ searchParams }: { searchParams: Pr
           </div>
           <DayBars days={days} label={`Acțiuni pe zi, ultimele ${DAYS} de zile`} />
           <div className="cols">
-            <CountTable title={`Ce se folosește (${DAYS} de zile)`} rows={acts.map((a) => [`${actionLabel(a.action)}${a.module !== "localizare" ? ` · ${moduleName(a.module)}` : ""}`, a.n])} head={["Acțiune", "De câte ori"]} empty="Nicio activitate." />
+            <CountTable title={`Ce se folosește (${DAYS} de zile)`} rows={acts.map((a) => [`${actionLabel(a.action, a.module)}${a.module !== "localizare" ? ` · ${moduleName(a.module)}` : ""}`, a.n])} head={["Acțiune", "De câte ori"]} empty="Nicio activitate." />
             <UatCountTable title={`Localități (${DAYS} de zile)`} rows={uats} countyOf={countyOf} empty="—" />
           </div>
           <CountTable title={`Parcele deschise cel mai des (${DAYS} de zile)`} rows={parcels.map((u) => [u.target, u.n, u.u])} head={["Nr. cadastral", "Deschideri", "Persoane"]} empty="—" />

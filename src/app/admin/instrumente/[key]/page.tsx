@@ -6,12 +6,13 @@ import { recentEvents } from "@/lib/orgs";
 import { aiTotals, aiUsage, FEATURES, userLimits, PROMPT_DEFAULTS, PROMPT_LABELS, type PromptKey, prompts, toolByKey, toolSettings, toolUsage } from "@/lib/tools";
 import { roDate } from "@/lib/plan-format";
 import { AdminShell } from "@/components/AdminShell";
-import { AiLimits, CollabAdmin, LaunchMail, FeatureSwitches, PromptEditor, ToolSwitch, UserLimits } from "@/components/admin";
+import { AiLimits, CollabAdmin, JobsPosts, JobsSettings, LaunchMail, FeatureSwitches, PromptEditor, ToolSwitch, UserLimits } from "@/components/admin";
 import { collabCounts, collabProblems, collabSettings, launchSubscribers, testUsers } from "@/lib/collab";
 import { RATINGS } from "@/lib/collab-shared";
 import { modeSettings } from "@/lib/modmode";
 import { appStats } from "@/lib/insp";
 import { inspLaunchList } from "@/lib/insp-launch";
+import { adminPosts, jobCounts, jobSettings } from "@/lib/jobs";
 import { CountTable, UatCountTable } from "@/components/Charts";
 import { PlanList, PlanUploader } from "@/components/plans";
 import { ToolAnalytics } from "@/components/ToolAnalytics";
@@ -182,15 +183,11 @@ export default async function Instrument({ params }: { params: Promise<{ key: st
 
   if (key === "colaborari") {
     const cs = await collabSettings(db);
-    const [users, counts, all, firms, actv, subs, probs, jobs] = await Promise.all([testUsers(db, cs.users), collabCounts(db),
+    const [users, counts, all, actv, subs, probs, jobs] = await Promise.all([testUsers(db, cs.users), collabCounts(db),
       db.prepare(`SELECT u.id, COALESCE(NULLIF(u.name, ''), u.email) AS name, u.email, u.anevar_no AS anevar, u.is_superadmin AS sup,
           (SELECT o.name FROM memberships m JOIN orgs o ON o.id = m.org_id WHERE m.user_id = u.id AND m.status = 'active' ORDER BY o.name LIMIT 1) AS org
         FROM users u WHERE u.status = 'active' ORDER BY name COLLATE NOCASE LIMIT 3000`)
         .all<{ id: string; name: string; email: string; anevar: string | null; sup: number; org: string | null }>(),
-      // "Anunță-mă, vreau să postez" from the "De la firme" tab
-      db.prepare(`SELECT COALESCE(NULLIF(u.name, ''), u.email) AS name, u.email, o.name AS org, MIN(e.at) AS at FROM events e JOIN users u ON u.id = e.user_id LEFT JOIN orgs o ON o.id = e.org_id
-        WHERE e.module = 'home' AND e.action = 'notify' AND e.target = 'angajare' GROUP BY e.user_id ORDER BY at DESC LIMIT 500`)
-        .all<{ name: string; email: string; org: string | null; at: string }>(),
       // who activated Colaborări (has a profile)
       db.prepare(`SELECT COALESCE(NULLIF(u.name, ''), u.email) AS name, u.email, u.anevar_no AS anevar, p.county, p.city, p.available, p.zone_mode, p.radius, p.extra, p.test, p.created_at AS at
         FROM collab_profiles p JOIN users u ON u.id = p.user_id ORDER BY p.created_at DESC LIMIT 2000`)
@@ -281,9 +278,48 @@ export default async function Instrument({ params }: { params: Promise<{ key: st
             </div>
           )}
         </section>
+        <p className="hint">Anunțurile de angajare de la birouri (fila „Angajare”) au pagina lor: <a href="/admin/instrumente/angajare">Admin → Instrumente → Angajare</a>.</p>
+        <h2 className="secTitle">Statistici</h2>
+        <ToolAnalytics u={u} events={events} />
+      </AdminShell>
+    );
+  }
+
+  if (key === "angajare") {
+    const ms = await modeSettings(db, "angajare");
+    const [users, counts, all, settings, posts, firms, n] = await Promise.all([testUsers(db, ms.users), jobCounts(db),
+      db.prepare(`SELECT u.id, COALESCE(NULLIF(u.name, ''), u.email) AS name, u.email, u.anevar_no AS anevar, u.is_superadmin AS sup,
+          (SELECT o.name FROM memberships m JOIN orgs o ON o.id = m.org_id WHERE m.user_id = u.id AND m.status = 'active' ORDER BY o.name LIMIT 1) AS org
+        FROM users u WHERE u.status = 'active' ORDER BY name COLLATE NOCASE LIMIT 3000`)
+        .all<{ id: string; name: string; email: string; anevar: string | null; sup: number; org: string | null }>(),
+      jobSettings(db), adminPosts(db),
+      // "Anunță-mă, vreau să postez" from the old "De la firme" tab: the offices to tell that the ads are open
+      db.prepare(`SELECT COALESCE(NULLIF(u.name, ''), u.email) AS name, u.email, o.name AS org, MIN(e.at) AS at FROM events e JOIN users u ON u.id = e.user_id LEFT JOIN orgs o ON o.id = e.org_id
+        WHERE e.module = 'home' AND e.action = 'notify' AND e.target = 'angajare' GROUP BY e.user_id ORDER BY at DESC LIMIT 500`)
+        .all<{ name: string; email: string; org: string | null; at: string }>(),
+      db.prepare(`SELECT (SELECT COUNT(*) FROM job_posts WHERE status = 'activ' AND hidden_at IS NULL) AS active, (SELECT COUNT(DISTINCT org_id) FROM job_posts WHERE status <> 'ciorna') AS firms,
+          (SELECT COUNT(*) FROM job_applications WHERE stage <> 'retras') AS apps, (SELECT COUNT(*) FROM job_applications WHERE stage = 'angajat') AS hired,
+          (SELECT COUNT(*) FROM job_alerts) AS alerts`).first<{ active: number; firms: number; apps: number; hired: number; alerts: number }>().catch(() => null)]);
+    return (
+      <AdminShell c={c} active="instrumente" pending={pending} title={tool.name} subtitle="Anunțurile de angajare ale birourilor: mod de lucru, cine publică, moderare" actions={<a className="btn btnGhost btnSm" href="/admin/instrumente">← Instrumente</a>}>
+        <CollabAdmin mode={ms.mode} users={users} counts={counts} accounts={all.results} endpoint="/api/admin/angajare" name="Angajarea"
+          testNote={<>Cine vede fila „Angajare” (posturile, alertele, aplicarea): „Dezactivat” doar administratorii UVALO, „Test” și grupul de mai jos, „Activ” toți cei cu acces la platformă.
+            Cât timp modulul nu e „Activ”, anunțurile, cererile, mesajele și alertele sunt marcate ca <b>date de test</b> și se pot șterge mai jos.</>}
+          purge={{ hint: "Șterge tot ce s-a introdus cât timp modulul nu era „Activ”: anunțurile, cererile (cu CV-urile lor), mesajele, notele echipelor, alertele și notificările de test. Statisticile de folosire rămân.",
+            confirm: "Ștergi definitiv cele {n} înregistrări de test din Angajare (și CV-urile lor)? Nu se poate anula." }} />
+        <JobsSettings settings={settings} />
+        <h2 className="secTitle">Statistici</h2>
+        <div className="kpis">
+          <div className="kpi"><small>Anunțuri active</small><b>{n?.active ?? 0}</b></div>
+          <div className="kpi"><small>Firme care au publicat</small><b>{n?.firms ?? 0}</b></div>
+          <div className="kpi"><small>Cereri trimise</small><b>{n?.apps ?? 0}</b></div>
+          <div className="kpi"><small>Angajați prin UVALO</small><b>{n?.hired ?? 0}</b></div>
+          <div className="kpi"><small>Evaluatori cu alerte</small><b>{n?.alerts ?? 0}</b></div>
+        </div>
+        <JobsPosts rows={posts} />
         <section className="card">
-          <div className="cardHead"><h2>Vor să posteze anunțuri de angajare</h2><span className="pill"><i />{firms.results.length}</span></div>
-          <p className="hint">Cine a apăsat „Anunță-mă, vreau să postez” în tab-ul „De la firme”. Îi anunțăm la lansarea anunțurilor de angajare.</p>
+          <div className="cardHead"><h2>Au cerut să posteze anunțuri</h2><span className="pill"><i />{firms.results.length}</span></div>
+          <p className="hint">Cine a apăsat „Anunță-mă, vreau să postez” înainte de lansare. Îi anunțăm când anunțurile de angajare sunt deschise pentru birouri.</p>
           {firms.results.length ? (
             <div className="tableWrap">
               <table className="table" style={{ minWidth: 0 }}>
@@ -293,7 +329,6 @@ export default async function Instrument({ params }: { params: Promise<{ key: st
             </div>
           ) : <p className="hint">Nimeni încă.</p>}
         </section>
-        <h2 className="secTitle">Statistici</h2>
         <ToolAnalytics u={u} events={events} />
       </AdminShell>
     );

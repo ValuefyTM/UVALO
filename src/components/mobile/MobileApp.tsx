@@ -47,6 +47,8 @@ const MONTHS = ["ianuarie", "februarie", "martie", "aprilie", "mai", "iunie", "i
 const WEEKDAYS = ["Duminică", "Luni", "Marți", "Miercuri", "Joi", "Vineri", "Sâmbătă"];
 
 const J = async (r: Response) => (await r.json().catch(() => ({}))) as Record<string, unknown>;
+/** What the phone keeps of the signed-in account (shown at once on the next start): forgotten at sign-out or when another account signs in. */
+const forget = () => { try { for (const k of ["insp-state", "collab-state", "jobs-state"]) localStorage.removeItem(k); } catch {} };
 const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const initials = (n: string) => n.trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
 const loadDraft = (id: string): Draft | null => { try { return JSON.parse(localStorage.getItem(`insp-draft-${id}`) || "null"); } catch { return null; } };
@@ -88,6 +90,7 @@ export function MobileApp() {
   const [items, setItems] = useState<InspRow[]>([]);
   const [collabOn, setCollabOn] = useState(false); // Colaborări open for this account (same mode as on the web)
   const [collabNew, setCollabNew] = useState(0); // unread Colaborări notifications: the badge on the menu
+  const [jobsOn, setJobsOn] = useState(false); // Angajare (the offices' job ads) open for this account: „Posturi” in the Colaborări tab
   // invitations to be associated colleagues (Inspecții → Colegi asociați), answered from the phone too
   const [invites, setInvites] = useState<Invite[]>([]);
   const [locOn, setLocOn] = useState(true); // the cadastral locator is in the account's modules
@@ -156,7 +159,7 @@ export function MobileApp() {
     setMe(j.user as Me);
     setItems((j.items as InspRow[]) ?? []);
     setFirms((j.firms as { id: string; name: string }[]) ?? []);
-    setCollabOn(!!j.collabOn); setLocOn(j.locOn !== false); setAppUrl(String(j.app ?? ""));
+    setCollabOn(!!j.collabOn); setJobsOn(!!j.jobsOn); setLocOn(j.locOn !== false); setAppUrl(String(j.app ?? ""));
     setCollabNew(Number(j.collabNew) || 0); setInvites((j.peerInvites as Invite[]) ?? []);
     setSurvey((j.survey as SurveyState | null) ?? null);
     setInfo((j.info as Info) ?? null);
@@ -166,10 +169,10 @@ export function MobileApp() {
   const load = useCallback(async () => {
     const r = await fetch("/api/m/state", { cache: "no-store" }).catch(() => null);
     if (!r) { setState((s) => (s === "boot" ? "app" : s)); return; } // offline: keep what we have
-    if (r.status === 401) { try { localStorage.removeItem("insp-state"); } catch {} setState("login"); return; }
+    if (r.status === 401) { forget(); setState("login"); return; }
     const j = await J(r);
     setMe(j.user as Me);
-    if (!j.allowed) { try { localStorage.removeItem("insp-state"); } catch {} setState("noaccess"); return; }
+    if (!j.allowed) { forget(); setState("noaccess"); return; }
     apply(j);
     try { localStorage.setItem("insp-state", JSON.stringify(j)); } catch {}
     setState("app");
@@ -195,7 +198,7 @@ export function MobileApp() {
       if (code && signed) history.replaceState(null, "", location.pathname);
       else if (code && auto && !navigator.onLine) { /* offline start of the installed app: the saved state is shown */ }
       else if (code) {
-        if (!auto) { try { localStorage.removeItem("insp-state"); } catch {} }
+        if (!auto) forget();
         history.replaceState(null, "", location.pathname);
         const r = await fetch("/api/m/pair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code, standalone }) });
         const j = await J(r);
@@ -223,6 +226,15 @@ export function MobileApp() {
           if (ct === "feed" && post) go({ v: "collab", c: { tab: "feed", sub: { s: "post", id: post } } });
           if (ct === "chat" && conv) go({ v: "collab", c: { tab: "chat", sub: { s: "conv", id: conv } } });
         }
+      }
+      // an Angajare notification: a new post, my application (the firm's message, the interview, the invitation), the firm's applications
+      if (ct === "jobs") {
+        history.replaceState(null, "", location.pathname);
+        const job = sp.get("job"), myApp = sp.get("app"), cand = sp.get("cand"), firm = sp.get("firm");
+        const jt = myApp || sp.get("tab") === "mine" ? "mine" : cand || firm ? "firm" : undefined;
+        const sub: CView["sub"] = job ? { s: "jpost", id: job } : myApp ? { s: "japp", id: myApp } : cand ? { s: "jcand", id: cand } : firm ? { s: "jinbox", id: firm } : undefined;
+        go({ v: "collab", c: { tab: "jobs", jt } });
+        if (sub) go({ v: "collab", c: { tab: "jobs", jt, sub } });
       }
       // an invitation to be associated colleagues: the card on the home screen
       if (sp.get("peers")) history.replaceState(null, "", location.pathname);
@@ -458,7 +470,7 @@ export function MobileApp() {
       <img src="/uvalo-logo.svg" alt="UVALO" className="mbLogo" />
       <h1>Inspecțiile nu sunt încă disponibile pentru contul tău</h1>
       <p>Modulul este în test. Te anunțăm când îl poți folosi.</p>
-      <button type="button" className="mbBtn" onClick={async () => { await fetch("/api/auth/logout", { method: "POST" }); try { localStorage.removeItem("insp-state"); } catch {} location.reload(); }}>Ieși din cont</button>
+      <button type="button" className="mbBtn" onClick={async () => { await fetch("/api/auth/logout", { method: "POST" }); forget(); location.reload(); }}>Ieși din cont</button>
     </div>
   );
 
@@ -466,6 +478,7 @@ export function MobileApp() {
   const nav = view.v === "home" || view.v === "queue" || (view.v === "collab" && !view.c?.sub) || view.v === "account" || view.v === "loc";
   if (view.v === "loc" && !locSeen.current) locSeen.current = true;
   if (view.v === "collab" && view.c?.tab && view.c.tab !== "new") collabTab.current = view.c.tab;
+  const tabName = !collabOn && jobsOn ? "Angajare" : "Colaborări"; // without Colaborări the tab is only the job ads
   // the bell: today's / tomorrow's inspections not started yet, and what others did on my inspections
   const tday = ymd(new Date()), tmrw = ymd(new Date(Date.now() + 864e5));
   const reminders: Reminder[] = items.filter((i) => (i.status === "plan" || i.status === "prog") && i.scheduled_at && [tday, tmrw].includes(i.scheduled_at.slice(0, 10)))
@@ -530,7 +543,7 @@ export function MobileApp() {
       {view.v === "sign" && cur && draft && <Sign x={cur} d={draft} photos={pending.filter((p) => p.insp === cur.id && p.kind === "photo").length + cur.files.filter((f) => f.kind === "photo").length} change={change} onBack={() => history.back()} onFinish={finish}
         onRooms={() => go({ v: "rooms", id: cur.id })} onPhotos={() => go({ v: "photos", id: cur.id })} />}
       {view.v === "queue" && <Queue pending={pending} finishN={finishQ} items={items} online={online} onSend={async () => { const n = await sendAll(); say(n ? "Mai sunt elemente de trimis." : "Totul a fost trimis."); }} />}
-      {view.v === "collab" && <MobileCollab on={collabOn} app={appUrl} online={online} say={say} pos={pos} onMe={() => go({ v: "account" })} me={me && <Avatar me={me} />}
+      {view.v === "collab" && <MobileCollab on={collabOn} jobsOn={jobsOn} app={appUrl} online={online} say={say} pos={pos} onMe={() => go({ v: "account" })} me={me && <Avatar me={me} />}
         view={view.c ?? {}} nav={collabNav} back={() => history.back()} onCount={setCollabNew} onInsp={(id) => void open(id, { v: "detail", id })} />}
       {view.v === "notifs" && <Notifs notifs={notifs} reminders={reminders} seenAt={seen.at} onBack={() => { markSeen(); history.back(); }}
         onOpen={(id) => { markSeen(); void open(id, { v: "detail", id }); }} />}
@@ -555,7 +568,7 @@ export function MobileApp() {
           <button type="button" className="mbNavLoc" aria-label="Localizator cadastral" aria-current={view.v === "loc" ? "page" : undefined} onClick={() => go({ v: "loc" })}>
             <span><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round"><path d="M12 21.5s-6.5-6.1-6.5-11.2a6.5 6.5 0 0 1 13 0c0 5.1-6.5 11.2-6.5 11.2z" /><circle cx="12" cy="10.2" r="2.4" /></svg></span>
           </button>
-          <button type="button" aria-current={view.v === "collab" ? "page" : undefined} aria-label={collabNew ? `Colaborări, ${collabNew} noi` : undefined} onClick={() => go({ v: "collab", c: { tab: collabTab.current } })}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="8" cy="8" r="3.2" /><circle cx="17" cy="9" r="2.6" /><path d="M2.5 20c.8-3.4 3-5.4 5.5-5.4s4.7 2 5.5 5.4M14 15c2.6-.6 5.6.6 7 4.6" /></svg><span>Colaborări</span>{collabNew > 0 && <i>{collabNew > 9 ? "9+" : collabNew}</i>}</button>
+          <button type="button" aria-current={view.v === "collab" ? "page" : undefined} aria-label={collabNew ? `${tabName}, ${collabNew} noi` : undefined} onClick={() => go({ v: "collab", c: { tab: collabTab.current } })}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="8" cy="8" r="3.2" /><circle cx="17" cy="9" r="2.6" /><path d="M2.5 20c.8-3.4 3-5.4 5.5-5.4s4.7 2 5.5 5.4M14 15c2.6-.6 5.6.6 7 4.6" /></svg><span>{tabName}</span>{collabNew > 0 && <i>{collabNew > 9 ? "9+" : collabNew}</i>}</button>
         </nav>
       )}
       {sched && <ScheduleSheet x={sched} online={online} onClose={() => setSched(null)} onSave={async (when, dur) => {
@@ -1991,7 +2004,7 @@ function Account({ onBack, me, info, done, onOpen, queueN, online, onSend, say }
 
         <small className="mbCap">SECURITATE</small>
         <a className="mbBtn" href="https://app.uvalo.ro/inspectii" target="_blank" rel="noopener">Deschide UVALO pe web</a>
-        <button type="button" className="mbBtn" disabled={busy} onClick={async () => { if (!confirm("Ieși din cont pe acest telefon? Telefonul rămâne conectat la cont.")) return; await fetch("/api/auth/logout", { method: "POST" }); try { localStorage.removeItem("insp-state"); } catch {} location.reload(); }}>Ieși din cont</button>
+        <button type="button" className="mbBtn" disabled={busy} onClick={async () => { if (!confirm("Ieși din cont pe acest telefon? Telefonul rămâne conectat la cont.")) return; await fetch("/api/auth/logout", { method: "POST" }); forget(); location.reload(); }}>Ieși din cont</button>
         <button type="button" className="mbBtn danger" disabled={busy} onClick={disconnect}>Deconectează telefonul</button>
         <small className="mbCenterSmall">UVALO Inspecții · versiune de test · <a href="https://app.uvalo.ro/termeni" target="_blank" rel="noopener">Termeni</a> · <a href="https://app.uvalo.ro/confidentialitate" target="_blank" rel="noopener">Confidențialitate</a></small>
       </div>

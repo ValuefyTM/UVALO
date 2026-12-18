@@ -10,6 +10,7 @@ const TOC: [string, string][] = [
   ["date", "Datele cadastrale și textele generate"],
   ["utilizare", "Utilizare permisă"],
   ["colaborari", "Colaborări între evaluatori"],
+  ["angajare", "Angajare în birourile de evaluare"],
   ["birou", "Birouri de evaluare"],
   ["word", "UVALO pentru Word și pentru Chrome"],
   ["proprietate", "Proprietate intelectuală"],
@@ -26,7 +27,7 @@ export default function Termeni() {
     <LegalPage title="Termeni de utilizare" lead="Regulile pentru folosirea platformei UVALO (uvalo.ro și app.uvalo.ro), a add-in-ului UVALO pentru Word și a extensiei UVALO pentru Chrome. Folosind UVALO, ești de acord cu acești termeni și cu Politica de confidențialitate." toc={TOC}>
       <section id="serviciul">
         <h2>1. Serviciul</h2>
-        <p>UVALO este o platformă pentru evaluatori imobiliari, operată de <b>{COMPANY.name}</b> (CUI {COMPANY.cui}, {COMPANY.reg}, {COMPANY.seat}). Include localizatorul cadastral, analiza amplasamentului, localizatorul de comparabile, Colaborări între evaluatori, add-in-ul UVALO pentru Word (Anexă foto, Anexă documente, Comparabile) și extensia UVALO pentru Chrome. Instrumentele disponibile pentru tine depind de planul de abonament al firmei sau al contului tău; unele module sunt în testare și pot fi oferite doar anumitor conturi.</p>
+        <p>UVALO este o platformă pentru evaluatori imobiliari, operată de <b>{COMPANY.name}</b> (CUI {COMPANY.cui}, {COMPANY.reg}, {COMPANY.seat}). Include localizatorul cadastral, analiza amplasamentului, localizatorul de comparabile, Colaborări între evaluatori, Angajare (posturi în birourile de evaluare), add-in-ul UVALO pentru Word (Anexă foto, Anexă documente, Comparabile) și extensia UVALO pentru Chrome. Instrumentele disponibile pentru tine depind de planul de abonament al firmei sau al contului tău; unele module sunt în testare și pot fi oferite doar anumitor conturi.</p>
         <p>Site-ul de prezentare uvalo.ro descrie serviciul; contul și instrumentele se folosesc în aplicația app.uvalo.ro.</p>
       </section>
 
@@ -44,7 +45,7 @@ export default function Termeni() {
       <section id="abonament">
         <h2>3. Abonament și plată</h2>
         <ul>
-          <li>Accesul la instrumente urmează planul de abonament al firmei în care lucrezi (sau al contului tău individual), cu numărul de locuri și perioada de valabilitate stabilite cu UVALO. Unele planuri și module (de exemplu contul individual de evaluator și Colaborările) pot fi gratuite; dacă introducem plata pentru ele, te anunțăm din timp și nu plătești nimic fără acordul tău.</li>
+          <li>Accesul la instrumente urmează planul de abonament al firmei în care lucrezi (sau al contului tău individual), cu numărul de locuri și perioada de valabilitate stabilite cu UVALO. Unele planuri și module (de exemplu contul individual de evaluator, Colaborările și publicarea anunțurilor de angajare) pot fi gratuite; dacă introducem plata pentru ele, te anunțăm din timp și nu plătești nimic fără acordul tău.</li>
           <li>Add-in-ul UVALO pentru Word se instalează gratuit, dar funcționează doar cu un cont UVALO al cărui plan îl include. Plata se face către UVALO, nu prin Microsoft.</li>
           <li>Unele funcții au limite de utilizare (de exemplu numărul de texte generate pe zi), afișate în instrument când sunt atinse.</li>
           <li>Dacă abonamentul expiră sau firma este suspendată, accesul la instrumente se oprește până la reactivare.</li>
@@ -85,8 +86,20 @@ export default function Termeni() {
         </ul>
       </section>
 
+      <section id="angajare">
+        <h2>7. Angajare în birourile de evaluare</h2>
+        <ul>
+          <li>În Colaborări → Angajare, birourile de evaluare publică anunțuri pentru posturi (angajare sau colaborare de durată), iar utilizatorii UVALO aplică din contul lor, cu datele pe care le aleg să le trimită.</li>
+          <li><b>UVALO nu este parte în angajare.</b> Biroul care publică anunțul răspunde de conținutul lui, de selecția candidaților și de respectarea legislației muncii, a egalității de șanse și a protecției datelor. Contractul, salariul sau onorariul și condițiile de lucru le stabiliți direct între voi; nu intermediem plăți și nu percepem comision.</li>
+          <li>Anunțurile descriu un post real, cu cerințe legate de post. Nu sunt permise anunțurile discriminatorii (de exemplu după vârstă, sex, etnie, religie sau dizabilitate), cele care cer bani candidaților și cele care strâng date în alt scop decât selecția.</li>
+          <li>Biroul folosește datele candidaților (cererea, CV-ul, telefonul) doar pentru selecția la postul respectiv: nu le transmite altora și nu le folosește pentru reclame. Notele interne și steluțele echipei le vede doar biroul.</li>
+          <li>Când aplici, răspunzi de corectitudinea datelor trimise. Îți poți retrage oricând cererea; conținutul ei și CV-ul se șterg imediat.</li>
+          <li>Orice anunț poate fi raportat echipei UVALO. Putem ascunde anunțurile care încalcă acești termeni și putem opri accesul la publicare în caz de abuz.</li>
+        </ul>
+      </section>
+
       <section id="birou">
-        <h2>7. Birouri de evaluare</h2>
+        <h2>8. Birouri de evaluare</h2>
         <ul>
           <li>Un birou de evaluare (cont de firmă) are un titular și, eventual, administratori, care invită membrii, le atribuie locurile din abonament și văd activitatea din cadrul biroului. Titularul răspunde de datele firmei (denumire, număr de autorizație, logo) și de persoanele pe care le invită.</li>
           <li>Membrii care nu au legitimație ANEVAR (asistenți, inspectori) folosesc instrumentele biroului, dar nu au acces la Colaborări.</li>
@@ -95,7 +108,7 @@ export default function Termeni() {
       </section>
 
       <section id="word">
-        <h2>8. UVALO pentru Word și pentru Chrome</h2>
+        <h2>9. UVALO pentru Word și pentru Chrome</h2>
         <ul>
           <li>Add-in-ul funcționează în Microsoft Word pentru Windows și Mac (Microsoft 365 sau Office 2016 și mai noi). Word în browser nu este suportat deocamdată.</li>
           <li>Pozele și documentele alese se prelucrează pe calculatorul tău; răspunzi de dreptul de a folosi conținutul pe care îl inserezi în raport.</li>
@@ -106,33 +119,33 @@ export default function Termeni() {
       </section>
 
       <section id="proprietate">
-        <h2>9. Proprietate intelectuală</h2>
+        <h2>10. Proprietate intelectuală</h2>
         <p>Platforma UVALO, add-in-ul, extensia, designul și textele lor aparțin operatorului UVALO, {COMPANY.name}. Primești un drept personal, neexclusiv și netransmisibil de a le folosi cât timp ai cont și abonament activ.</p>
         <p>Conținutul tău (pozele, documentele, rapoartele, anunțurile, datele introduse) rămâne al tău; ne dai doar dreptul de a-l stoca și afișa în măsura necesară funcționării serviciului (de exemplu anunțul tău, colegilor din zonă). Hărțile folosesc date © contribuitorii OpenStreetMap (licența ODbL) și Google Maps, conform termenilor acestora.</p>
       </section>
 
       <section id="disponibilitate">
-        <h2>10. Disponibilitate</h2>
+        <h2>11. Disponibilitate</h2>
         <p>Facem tot ce ne stă în putință ca UVALO să funcționeze continuu, dar pot exista întreruperi pentru mentenanță, actualizări sau din cauza furnizorilor (găzduire, hărți, servicii de date). Putem adăuga, schimba sau opri temporar instrumente; schimbările importante le anunțăm din timp.</p>
       </section>
 
       <section id="raspundere">
-        <h2>11. Răspundere</h2>
-        <p>În limitele permise de lege, UVALO nu răspunde pentru pierderi indirecte (de exemplu profit nerealizat), pentru decizii luate doar pe baza datelor orientative din platformă și nici pentru modul în care evaluatorii își îndeplinesc colaborările stabilite între ei. Răspunderea totală a UVALO față de un utilizator este limitată la sumele plătite pentru serviciu în ultimele 12 luni. Aceste limite nu se aplică în caz de intenție sau culpă gravă.</p>
+        <h2>12. Răspundere</h2>
+        <p>În limitele permise de lege, UVALO nu răspunde pentru pierderi indirecte (de exemplu profit nerealizat), pentru decizii luate doar pe baza datelor orientative din platformă și nici pentru modul în care evaluatorii își îndeplinesc colaborările stabilite între ei sau pentru relațiile de muncă ori de colaborare începute prin anunțurile de angajare. Răspunderea totală a UVALO față de un utilizator este limitată la sumele plătite pentru serviciu în ultimele 12 luni. Aceste limite nu se aplică în caz de intenție sau culpă gravă.</p>
       </section>
 
       <section id="incetare">
-        <h2>12. Suspendare și încetare</h2>
-        <p>Îți poți închide oricând contul din „Contul meu” → „Închide contul”: sesiunile se încheie, locul din firmă se eliberează, iar anunțurile active din Colaborări se arhivează. Istoricul rămâne păstrat, conform Politicii de confidențialitate, și îți poți redeschide contul cerându-l din nou cu același email. Pentru ștergerea datelor ne scrii la {COMPANY.email}. Putem suspenda sau închide un cont care încalcă acești termeni, după ce te anunțăm (sau imediat, dacă e nevoie pentru securitatea serviciului). După închidere, datele se tratează conform Politicii de confidențialitate.</p>
+        <h2>13. Suspendare și încetare</h2>
+        <p>Îți poți închide oricând contul din „Contul meu” → „Închide contul”: sesiunile se încheie, locul din firmă se eliberează, anunțurile active din Colaborări se arhivează, iar cererile deschise din Angajare se retrag și CV-urile se șterg. Istoricul rămâne păstrat, conform Politicii de confidențialitate, și îți poți redeschide contul cerându-l din nou cu același email. Pentru ștergerea datelor ne scrii la {COMPANY.email}. Putem suspenda sau închide un cont care încalcă acești termeni, după ce te anunțăm (sau imediat, dacă e nevoie pentru securitatea serviciului). După închidere, datele se tratează conform Politicii de confidențialitate.</p>
       </section>
 
       <section id="final">
-        <h2>13. Dispoziții finale</h2>
+        <h2>14. Dispoziții finale</h2>
         <p>Termenii sunt guvernați de legea română. Neînțelegerile se rezolvă pe cale amiabilă, iar dacă nu se poate, de instanțele competente de la sediul operatorului UVALO. Dacă ești consumator, ai și drepturile pe care ți le dă legea protecției consumatorilor. Putem actualiza termenii; versiunea în vigoare este cea publicată aici, cu data de sus.</p>
       </section>
 
       <section id="contact">
-        <h2>14. Contact și suport</h2>
+        <h2>15. Contact și suport</h2>
         <p>Pentru suport, întrebări despre abonament sau despre acești termeni: <a href={`mailto:${COMPANY.email}`}>{COMPANY.email}</a>.</p>
       </section>
     </LegalPage>

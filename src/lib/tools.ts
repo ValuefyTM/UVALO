@@ -12,6 +12,7 @@ export const TOOLS = [
   { key: "inspectii", name: "Inspecții", href: "/inspectii", desc: "Inspecții pregătite pe web și făcute pe telefon (aplicația UVALO): fișe editabile, fotografii, PDF, link public." },
   { key: "acasa", name: "Acasă nouă", href: "/", desc: "Pagina de start nouă (dashboard): căutare, inspecțiile pe hartă / calendar, telefonul, Colaborări, instrumente, activitatea. Moduri: Dezactivat, Test, Activ." },
   { key: "colaborari", name: "Colaborări", href: "/colaborari", desc: "Lucrări ocazionale între evaluatori: anunțuri, zone de acoperire, cereri de detalii și mesaje. Moduri: Dezactivat, Test, Activ." },
+  { key: "angajare", name: "Angajare", href: "/colaborari?view=jobs", desc: "Anunțuri de angajare de la birourile de evaluare: publicare, alerte, aplicări cu profilul UVALO, cererile pe etape, interviu, angajarea în birou. Moduri: Dezactivat, Test, Activ; acum gratuit pentru birouri." },
 ] as const;
 export type ToolKey = (typeof TOOLS)[number]["key"];
 export const toolByKey = (k: string) => TOOLS.find((t) => t.key === k) ?? null;
@@ -207,7 +208,7 @@ export async function toolUsage(db: D1Database, module: string, days = 30, targe
     const d = new Date(Date.now() - (days - 1 - i) * 864e5).toISOString().slice(0, 10);
     return map.get(d) ?? { d, n: 0, u: 0 };
   });
-  return { k: k ?? { n: 0, users: 0, orgs: 0, users7: 0, usersAll: 0 }, days: daysList, actions: actions.results, people: people.results, targets: targets.results,
+  return { module, k: k ?? { n: 0, users: 0, orgs: 0, users7: 0, usersAll: 0 }, days: daysList, actions: actions.results, people: people.results, targets: targets.results,
     locates: loc ?? { n: 0, u: 0, home: 0 } };
 }
 

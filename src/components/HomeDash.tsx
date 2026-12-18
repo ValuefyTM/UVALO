@@ -10,6 +10,7 @@ import { activatedCount, collabState, relevantCount } from "@/lib/collab";
 import { openMine } from "@/lib/collab-shared";
 import { canPrepare, devices, inspUrl, isOps, listInspections, phoneNotifs } from "@/lib/insp";
 import { supportUnread } from "@/lib/support";
+import { jobsTodo } from "@/lib/jobs";
 import { AppShell } from "./AppShell";
 import { QuickSearch } from "./QuickSearch";
 import { InspBell } from "./InspBell";
@@ -65,7 +66,7 @@ export async function HomeDash({ db, c }: { db: Db; c: Ctx }) {
   const sun = new Date(mon); sun.setUTCDate(sun.getUTCDate() + 6);
   const [w0, w1] = [mon.toISOString().slice(0, 10), sun.toISOString().slice(0, 10)];
 
-  const [list, rowsAll, devs, notifs, cs, zoneN, push, recentEv, aiN, toolUse, supN, colleagues] = await Promise.all([
+  const [list, rowsAll, devs, notifs, cs, zoneN, push, recentEv, aiN, toolUse, supN, colleagues, jt] = await Promise.all([
     loc ? uats(new Request("https://uvalo.local/")).catch(() => []) : Promise.resolve([]),
     insp ? listInspections(db, c).catch(() => []) : Promise.resolve([]),
     insp ? devices(db, uid).catch(() => []) : Promise.resolve([]),
@@ -81,6 +82,8 @@ export async function HomeDash({ db, c }: { db: Db; c: Ctx }) {
       .all<{ module: string; n: number }>().then((r) => new Map(r.results.map((x) => [x.module, x.n]))).catch(() => new Map<string, number>()),
     supportUnread(db, uid).catch(() => 0),
     collab ? activatedCount(db).catch(() => 20) : Promise.resolve(0),
+    // Angajare: new applications at the firm's ads, the deadline question; for the candidate the interview proposals and the invitations
+    jobsTodo(db, c).catch(() => null),
   ]);
 
   // the locator's recent parcels (the "Recente" chips under the search bar; the card for those without Inspecții)
@@ -153,6 +156,11 @@ export async function HomeDash({ db, c }: { db: Db; c: Ctx }) {
   for (const p of (cs?.mine ?? []).filter((x) => x.expire_asked_at && (x.status === "active" || x.status === "inlucru")).slice(0, 1))
     todo.push({ ico: "?", tone: "gold", title: "Lucrarea s-a rezolvat?", sub: `${p.title || p.prop} · fără răspuns, anunțul se arhivează singur`, href: `/colaborari?view=mine&post=${p.id}`, act: "Răspunde" });
   if (unread) todo.push({ ico: "✉", tone: "violet", title: `${plural(unread, "mesaj necitit", "mesaje necitite")}`, sub: "Colaborări", href: "/colaborari?view=chat", act: "Citește" });
+  // Angajare: the firm's side (new applications, an ad past its deadline) and mine (an interview proposed, an invitation into an office)
+  for (const a of (jt?.invites ?? []).slice(0, 1)) todo.push({ ico: "→", tone: "green", title: "Invitație în birou", sub: `${a.firm} · ${a.title}`, href: `/colaborari?view=jobs&app=${a.id}`, act: "Răspunde" });
+  for (const a of (jt?.slots ?? []).slice(0, 1)) todo.push({ ico: "?", tone: "gold", title: "Interviu propus", sub: `${a.firm} · ${a.title}`, href: `/colaborari?view=jobs&app=${a.id}`, act: "Răspunde" });
+  for (const p of (jt?.fresh ?? []).slice(0, 1)) todo.push({ ico: "→", tone: "violet", title: `${plural(p.n, "cerere nouă", "cereri noi")} la postul tău`, sub: `${p.title} · Angajare`, href: `/colaborari?view=jobs&firm=${p.id}`, act: "Vezi" });
+  for (const p of (jt?.expiring ?? []).slice(0, 1)) todo.push({ ico: "?", tone: "gold", title: "Termenul anunțului a trecut", sub: `${p.title} · prelungești, e ocupat sau îl închizi?`, href: `/colaborari?view=jobs&firm=${p.id}`, act: "Răspunde" });
   if (supN) todo.push({ ico: "✓", tone: "green", title: `${plural(supN, "răspuns nou", "răspunsuri noi")} de la echipa UVALO`, sub: "Suport tehnic", href: "/suport", act: "Citește" });
   const toSolve = todo.length;
 

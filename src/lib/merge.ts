@@ -2,8 +2,9 @@
 // account from the ANEVAR list). The kept account keeps its email; it takes the profile of the other (name, card number,
 // county, specializations, phone, picture) where the other has one, plus its firms, sessions, activity and data. The other
 // account is then deleted; a copy of its profile stays in the audit log.
-import { now } from "./db";
+import { getFiles, now } from "./db";
 import { audit, type User } from "./auth";
+import { jobsOnClose } from "./jobs";
 
 type Row = {
   id: string; email: string; name: string; phone: string | null; status: string; is_superadmin: number; anevar_no: string | null; county: string | null; specs: string | null;
@@ -44,6 +45,12 @@ export async function mergeUsers(db: D1Database, by: User, keepId: string, fromI
       .bind(role, active ? "active" : k.status, active ? 1 : 0, m.org_id, keepId));
     st.push(db.prepare("DELETE FROM memberships WHERE org_id = ? AND user_id = ?").bind(m.org_id, fromId));
   }
+
+  // Angajare: the CVs of the old account's rows dropped below (an open application to an ad the kept account also applied to,
+  // the CV kept in the account when the kept one has its own); the files go from storage once the batch went through
+  const { results: dropCvs } = await db.prepare(`SELECT f.cv_key FROM job_applications f WHERE f.user_id = ?1 AND f.stage <> 'retras' AND f.cv_key IS NOT NULL
+      AND EXISTS (SELECT 1 FROM job_applications k WHERE k.user_id = ?2 AND k.post_id = f.post_id AND k.stage <> 'retras')
+    UNION ALL SELECT c.cv_key FROM job_cv c WHERE c.user_id = ?1 AND EXISTS (SELECT 1 FROM job_cv k WHERE k.user_id = ?2)`).bind(fromId, keepId).all<{ cv_key: string }>();
 
   const move = (sql: string) => db.prepare(sql).bind(keepId, fromId);
   st.push(
@@ -112,6 +119,31 @@ export async function mergeUsers(db: D1Database, by: User, keepId: string, fromI
     db.prepare("DELETE FROM collab_views WHERE user_id = ?").bind(fromId),
     move("UPDATE collab_reviews SET by_id = ? WHERE by_id = ?"),
     move("UPDATE collab_reviews SET user_id = ? WHERE user_id = ?"),
+    // Angajare: the firm's ads (author, the receivers chosen on them); the applications (one open application per ad and person:
+    // the kept account's wins, the old one's goes with its conversation, notes and stars); who saw / opened / hired; the team's
+    // notes and stars; views, saved ads, alerts and the account CV (the kept account's when both have them)
+    move("UPDATE job_posts SET created_by = ? WHERE created_by = ?"),
+    db.prepare(`UPDATE job_posts SET receivers = REPLACE(receivers, '"' || ?2 || '"', '"' || ?1 || '"') WHERE instr(receivers, ?2) > 0`).bind(keepId, fromId),
+    move("UPDATE OR IGNORE job_applications SET user_id = ? WHERE user_id = ?"),
+    db.prepare("DELETE FROM job_messages WHERE app_id IN (SELECT id FROM job_applications WHERE user_id = ?)").bind(fromId),
+    db.prepare("DELETE FROM job_notes WHERE app_id IN (SELECT id FROM job_applications WHERE user_id = ?)").bind(fromId),
+    db.prepare("DELETE FROM job_stars WHERE app_id IN (SELECT id FROM job_applications WHERE user_id = ?)").bind(fromId),
+    db.prepare("DELETE FROM job_applications WHERE user_id = ?").bind(fromId),
+    move("UPDATE job_applications SET seen_by = ? WHERE seen_by = ?"),
+    move("UPDATE job_applications SET opened_by = ? WHERE opened_by = ?"),
+    move("UPDATE job_applications SET hire_by = ? WHERE hire_by = ?"),
+    move("UPDATE job_messages SET user_id = ? WHERE user_id = ?"),
+    move("UPDATE job_notes SET user_id = ? WHERE user_id = ?"),
+    move("UPDATE OR IGNORE job_stars SET user_id = ? WHERE user_id = ?"),
+    db.prepare("DELETE FROM job_stars WHERE user_id = ?").bind(fromId),
+    move("UPDATE OR IGNORE job_views SET user_id = ? WHERE user_id = ?"),
+    db.prepare("DELETE FROM job_views WHERE user_id = ?").bind(fromId),
+    move("UPDATE OR IGNORE job_saved SET user_id = ? WHERE user_id = ?"),
+    db.prepare("DELETE FROM job_saved WHERE user_id = ?").bind(fromId),
+    move("UPDATE OR IGNORE job_alerts SET user_id = ? WHERE user_id = ?"),
+    db.prepare("DELETE FROM job_alerts WHERE user_id = ?").bind(fromId),
+    move("UPDATE OR IGNORE job_cv SET user_id = ? WHERE user_id = ?"),
+    db.prepare("DELETE FROM job_cv WHERE user_id = ?").bind(fromId),
     // the newsletter: on if either account had agreed (the most recent choice date kept)
     db.prepare(`UPDATE users SET newsletter = MAX(newsletter, (SELECT newsletter FROM users WHERE id = ?)),
       newsletter_at = NULLIF(MAX(COALESCE(newsletter_at, ''), COALESCE((SELECT newsletter_at FROM users WHERE id = ?), '')), '') WHERE id = ?`).bind(fromId, fromId, keepId),
@@ -122,13 +154,14 @@ export async function mergeUsers(db: D1Database, by: User, keepId: string, fromI
         v.last_login_at, v.last_seen_at, v.notes, v.status, keepId),
   );
   await db.batch(st); // one transaction: all or nothing
+  if (dropCvs.length) { const bucket = await getFiles(); for (const r of dropCvs) await bucket?.delete(r.cv_key).catch(() => {}); }
 
-  // settings that name people: Colaborări test group, AI limit exceptions
-  for (const key of ["collab", "limits:users"]) {
+  // settings that name people: the test groups of Colaborări and Angajare, AI limit exceptions
+  for (const key of ["collab", "angajare_mode", "limits:users"]) {
     const row = await db.prepare("SELECT value FROM app_settings WHERE key = ?").bind(key).first<{ value: string }>().catch(() => null);
     if (!row || !row.value.includes(fromId)) continue;
     const d = JSON.parse(row.value) as Record<string, unknown>;
-    if (key === "collab" && Array.isArray(d.users)) d.users = [...new Set((d.users as string[]).map((x) => (x === fromId ? keepId : x)))];
+    if (key !== "limits:users" && Array.isArray(d.users)) d.users = [...new Set((d.users as string[]).map((x) => (x === fromId ? keepId : x)))];
     if (key === "limits:users" && d[fromId]) { if (!d[keepId]) d[keepId] = d[fromId]; delete d[fromId]; }
     await db.prepare("UPDATE app_settings SET value = ?, updated_at = ?, updated_by = ? WHERE key = ?").bind(JSON.stringify(d), now(), by.id, key).run();
   }
@@ -140,8 +173,9 @@ export async function mergeUsers(db: D1Database, by: User, keepId: string, fromI
 
 /**
  * Deletes an account (e.g. made with a mistyped email), so the person can ask for an account again with the right address.
- * Removes its sessions, sign-in codes, firm memberships, open invitations, Chrome captures and Colaborări data; a firm made
- * only for this person (no other members or invitations) goes too. Activity stays in `events`; a copy stays in the audit log.
+ * Removes its sessions, sign-in codes, firm memberships, open invitations, Chrome captures, Colaborări and Angajare data
+ * (applications, CVs; the firm's ads pass to another administrator); a firm made only for this person (no other members
+ * or invitations) goes too. Activity stays in `events`; a copy stays in the audit log.
  */
 export async function deleteUser(db: D1Database, by: User, id: string) {
   if (id === by.id) return { error: "Nu îți poți șterge propriul cont." };
@@ -156,6 +190,15 @@ export async function deleteUser(db: D1Database, by: User, id: string) {
       AND NOT EXISTS (SELECT 1 FROM invites i WHERE i.org_id = m.org_id AND lower(i.email) <> ?)
       AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.org_id = m.org_id AND s.user_id <> ?)`)
     .bind(id, id, email, id).all<{ id: string }>();
+
+  // Angajare: an ad the person published passes to another administrator of the firm (the owner first); with none left it goes,
+  // with its applications. The CVs of the applications that go and the CV kept in the account leave storage after the batch.
+  const heir = `(SELECT m.user_id FROM memberships m WHERE m.org_id = job_posts.org_id AND m.user_id <> ?1 AND m.status = 'active' AND m.role IN ('owner', 'admin')
+    ORDER BY m.role = 'owner' DESC LIMIT 1)`;
+  const gone = "SELECT id FROM job_posts WHERE created_by = ?1", apps = `SELECT id FROM job_applications WHERE user_id = ?1 OR post_id IN (${gone})`;
+  const { results: cvs } = await db.prepare(`SELECT cv_key FROM job_applications WHERE cv_key IS NOT NULL
+      AND (user_id = ?1 OR post_id IN (SELECT id FROM job_posts WHERE created_by = ?1 AND ${heir} IS NULL))
+    UNION ALL SELECT cv_key FROM job_cv WHERE user_id = ?1`).bind(id).all<{ cv_key: string }>();
 
   const one = (sql: string) => db.prepare(sql).bind(id);
   const st: D1PreparedStatement[] = [
@@ -209,6 +252,23 @@ export async function deleteUser(db: D1Database, by: User, id: string) {
     one("DELETE FROM collab_notifs WHERE user_id = ?"),
     one("DELETE FROM collab_posts WHERE user_id = ?"),
     one("DELETE FROM collab_profiles WHERE user_id = ?"),
+    // Angajare: the ads pass to an heir or go (above); the person's applications go with their conversation; what the person
+    // wrote for a firm in other conversations stays without the author; the team's notes and stars, views, saved ads, alerts, CV go
+    db.prepare(`UPDATE job_posts SET created_by = ${heir} WHERE created_by = ?1 AND ${heir} IS NOT NULL`).bind(id),
+    db.prepare(`DELETE FROM job_messages WHERE app_id IN (${apps})`).bind(id),
+    one("UPDATE job_messages SET user_id = NULL WHERE user_id = ?"),
+    db.prepare(`DELETE FROM job_notes WHERE user_id = ?1 OR app_id IN (${apps})`).bind(id),
+    db.prepare(`DELETE FROM job_stars WHERE user_id = ?1 OR app_id IN (${apps})`).bind(id),
+    db.prepare(`DELETE FROM job_applications WHERE id IN (${apps})`).bind(id),
+    db.prepare(`UPDATE job_applications SET seen_by = NULLIF(seen_by, ?1), opened_by = NULLIF(opened_by, ?1), hire_by = NULLIF(hire_by, ?1)
+      WHERE ?1 IN (seen_by, opened_by, hire_by)`).bind(id),
+    db.prepare(`DELETE FROM job_views WHERE user_id = ?1 OR post_id IN (${gone})`).bind(id),
+    db.prepare(`DELETE FROM job_saved WHERE user_id = ?1 OR post_id IN (${gone})`).bind(id),
+    one("DELETE FROM job_posts WHERE created_by = ?"),
+    db.prepare(`UPDATE job_posts SET receivers = COALESCE((SELECT json_group_array(value) FROM json_each(job_posts.receivers) WHERE value <> ?1), '[]')
+      WHERE instr(receivers, ?1) > 0`).bind(id),
+    one("DELETE FROM job_alerts WHERE user_id = ?"),
+    one("DELETE FROM job_cv WHERE user_id = ?"),
   ];
   for (const o of lone) {
     st.push(db.prepare("DELETE FROM invites WHERE org_id = ?").bind(o.id), db.prepare("UPDATE sessions SET org_id = NULL WHERE org_id = ?").bind(o.id),
@@ -216,12 +276,15 @@ export async function deleteUser(db: D1Database, by: User, id: string) {
   }
   st.push(one("DELETE FROM users WHERE id = ?"));
   await db.batch(st); // one transaction: all or nothing
+  if (cvs.length) { const bucket = await getFiles(); for (const r of cvs) await bucket?.delete(r.cv_key).catch(() => {}); }
 
-  const row = await db.prepare("SELECT value FROM app_settings WHERE key = 'collab'").first<{ value: string }>().catch(() => null);
-  if (row?.value.includes(id)) {
+  // the test groups of Colaborări and Angajare
+  for (const key of ["collab", "angajare_mode"]) {
+    const row = await db.prepare("SELECT value FROM app_settings WHERE key = ?").bind(key).first<{ value: string }>().catch(() => null);
+    if (!row?.value.includes(id)) continue;
     const d = JSON.parse(row.value) as { users?: string[] };
     d.users = (d.users ?? []).filter((x) => x !== id);
-    await db.prepare("UPDATE app_settings SET value = ?, updated_at = ?, updated_by = ? WHERE key = 'collab'").bind(JSON.stringify(d), now(), by.id).run();
+    await db.prepare("UPDATE app_settings SET value = ?, updated_at = ?, updated_by = ? WHERE key = ?").bind(JSON.stringify(d), now(), by.id, key).run();
   }
   const { avatar: _a, ...snapshot } = u;
   await audit(db, by.id, "user.delete", "user", id, JSON.stringify({ removed: snapshot, orgs: lone.map((o) => o.id) }).slice(0, 4000));
@@ -236,8 +299,8 @@ export const CLOSE_REASONS: [string, string][] = [
 /**
  * The person closes their own account ("Contul meu" → "Închide contul"): nothing is deleted. The account gets status
  * 'closed' (Admin → Utilizatori → "Au renunțat"), its sessions are signed out but kept, history stays, the seat in a firm
- * is freed; in Colaborări the profile stops receiving notifications and the active posts are archived. Asking for an
- * account again (same email) makes it active again.
+ * is freed; in Colaborări the profile stops receiving notifications and the active posts are archived. In Angajare the
+ * open applications are withdrawn and the CVs deleted (jobsOnClose). Asking for an account again (same email) makes it active again.
  */
 export async function closeAccount(db: D1Database, u: User, reason: string, note: string) {
   if (u.is_superadmin) return { error: "Contul de administrator UVALO nu se poate închide singur. Cere altui administrator să-ți scoată drepturile." };
@@ -258,6 +321,8 @@ export async function closeAccount(db: D1Database, u: User, reason: string, note
     // colegi asociați: the open links end (the colleagues no longer see the person at "Cine o face")
     db.prepare("UPDATE peer_links SET status = CASE WHEN status = 'active' THEN 'ended' ELSE 'cancelled' END, ended_by = ?1, ended_at = ?2 WHERE (a_id = ?1 OR b_id = ?1) AND status IN ('invited', 'active')").bind(u.id, t),
   ]);
+  // Angajare: the open applications are withdrawn (content and CVs deleted), the alerts stop, the account CV goes, the ads run alone close
+  await jobsOnClose(db, u.id).catch(() => null);
   await audit(db, u.id, "user.close", "user", u.id, text ?? undefined);
   return { ok: true };
 }

@@ -11,6 +11,9 @@ import {
   type CollabMode, type Kind, type Rating, type ZoneLike,
 } from "@/lib/collab-shared";
 import { nr } from "@/lib/plural";
+import type { JobsState } from "@/lib/jobs";
+import { Angajare, goJob, jobsBadge, PublishChoice } from "./Angajare";
+import { useNav } from "./AngajareBits";
 
 type State = CollabState & { mode: CollabMode };
 type FeedPost = State["feed"][number];
@@ -19,6 +22,8 @@ type MyReq = State["myRequests"][number];
 type Conv = State["convs"][number];
 type Colleague = NonNullable<Awaited<ReturnType<typeof colleagueProfile>>>;
 export type View = "feed" | "mine" | "chat" | "settings";
+/** The tabs: the views above + "Angajare" (job ads from firms), which lives in the address (?view=jobs&…) so Back and the links work. */
+type Tab = View | "jobs";
 type MineTab = "posts" | "req" | "done";
 /** `?insp=<id>`: the composer starts from an inspection I prepared (the post is tied to it; the chosen colleague gets it on the phone). */
 export type Prefill = { inspection_id: string; note: string; city: string; county: string; prop: string; prop_type: string };
@@ -121,10 +126,22 @@ function useSeen(ids: string) {
 
 /* ---------- the module ---------- */
 
-export function Colaborari({ initial, firmsAsked = false, post, start, startConv, compose = false, prefill }: {
+export function Colaborari({ initial, firmsAsked = false, post, start, startConv, compose = false, prefill, jobsOn = false, jobsInitial = null }: {
   initial: State; firmsAsked?: boolean; post?: string; start?: View; startConv?: string; compose?: boolean; prefill?: Prefill;
+  jobsOn?: boolean; jobsInitial?: JobsState | null;
 }) {
   const [s, setS] = useState(initial);
+  // Angajare: shown while the address says ?view=jobs; its last state stays here for the badge and the next visit to the tab
+  const { q, nav } = useNav();
+  const inJobs = jobsOn && q.get("view") === "jobs";
+  const [jobs, setJobs] = useState<JobsState | null>(jobsInitial);
+  const jobsFresh = useRef(inJobs); // the page came with the state of this very screen
+  useEffect(() => { if (!inJobs) jobsFresh.current = false; }, [inJobs]);
+  const [choiceOpen, setChoiceOpen] = useState(false);
+  const jobsN = jobs ? jobsBadge(jobs) : 0;
+  /** From Angajare back to a Colaborări tab: a new entry in the history, so Back returns to the job screen. */
+  const leaveJobs = () => { if (inJobs) window.history.pushState(null, "", "/colaborari"); };
+  const toJobs = () => { if (q.toString() !== "view=jobs") nav(null); };
   const [view, setView] = useState<View>(start ?? "feed"); // ?view= from the home page
   // ?view=mine&post=<id> (from the home page, a notification or an email): my post — or the post I asked about — in its sub-tab
   const startMine = start === "mine" && post ? (initial.mine.find((p) => p.id === post) ? (initial.mine.find((p) => p.id === post)!.status === "finalizat" ? "done" : "posts")
@@ -151,8 +168,10 @@ export function Colaborari({ initial, firmsAsked = false, post, start, startConv
     return () => clearInterval(t);
   }, [reload]);
 
-  const go = (g: { view?: string; conv?: string; hl?: string; tab?: string }) => {
+  const go = (g: { view?: string; conv?: string; hl?: string; tab?: string; sub?: string; id?: string }) => {
     setNotifOpen(false);
+    if (g.view === "jobs") { if (jobsOn) goJob(nav, g as Record<string, string>); return; }
+    leaveJobs();
     if (g.view === "chat") { setView("chat"); if (g.conv) setConv(g.conv); }
     else if (g.view === "mine") { setView("mine"); setMineTab(g.tab === "req" ? "req" : g.tab === "done" ? "done" : "posts"); setMineHl(g.hl ?? null); }
     else { setView("feed"); setHl(g.hl ?? null); }
@@ -165,48 +184,68 @@ export function Colaborari({ initial, firmsAsked = false, post, start, startConv
   const newReqs = s.mine.reduce((n, p) => n + p.requests.filter((r) => r.status === "nou").length, 0);
   const inZoneCount = s.feed.filter((p) => p.inZone && !p.own && !p.myRequest).length;
 
-  if (!s.profile) return (
-    <>
-      {s.mode !== "on" && <TestStrip mode={s.mode} />}
-      <Setup s={s} onDone={async (m, v) => { await reload(); if (v) setView(v); flash(m); }} />
-    </>
-  );
+  if (!s.profile) {
+    const setup = (
+      <>
+        {s.mode !== "on" && <TestStrip mode={s.mode} />}
+        <Setup s={s} onDone={async (m, v) => { await reload(); if (v) setView(v); flash(m); }} />
+      </>
+    );
+    if (!jobsOn) return setup;
+    // no Colaborări profile yet: the job ads are one tab away, without choosing a zone first
+    return (
+      <div className="cb">
+        <div className="cbBar">
+          <nav className="cbTabs" aria-label="Colaborări">
+            <button type="button" className="cbTab" aria-current={inJobs ? undefined : "page"} onClick={leaveJobs}>Lucrări de la colegi</button>
+            <button type="button" className="cbTab" aria-current={inJobs ? "page" : undefined} onClick={toJobs}>Angajare{jobsN > 0 && <span className="cbBadge">{jobsN}</span>}</button>
+          </nav>
+        </div>
+        {inJobs ? <Angajare acts initial={jobs} fresh={jobsFresh.current} onState={setJobs} /> : setup}
+      </div>
+    );
+  }
 
   const actions = (
     <HeadActions s={s} notifOpen={notifOpen} setNotifOpen={setNotifOpen}
       onNotif={async (n) => { go(n.go as never); if (!n.read) { await call({ action: "read", id: n.id }); reload(); } }}
-      onReadAll={async () => { await call({ action: "read" }); reload(); }} onZones={() => { setView("settings"); setNotifOpen(false); }}
-      onProfile={() => setProfileOpen(true)} onPublish={() => setComposeOpen(true)} />
+      onReadAll={async () => { await call({ action: "read" }); reload(); }} onZones={() => { leaveJobs(); setView("settings"); setNotifOpen(false); }}
+      onProfile={() => setProfileOpen(true)} onPublish={() => (jobsOn && jobs ? setChoiceOpen(true) : setComposeOpen(true))} />
   );
-  const tabs: [View, string, number, boolean][] = [["feed", "Anunțuri", inZoneCount, true], ["mine", "Anunțurile mele", newReqs, false], ["chat", "Mesaje", unreadMsg, false], ["settings", "Zone de acoperire", 0, false]];
+  const tabs: [Tab, string, number, boolean][] = [["feed", "Anunțuri", inZoneCount, true], ["mine", "Anunțurile mele", newReqs, false], ["chat", "Mesaje", unreadMsg, false],
+    ...(jobsOn ? [["jobs", "Angajare", jobsN, false] as [Tab, string, number, boolean]] : []), ["settings", "Zone de acoperire", 0, false]];
+  const isOn = (v: Tab) => (v === "jobs" ? inJobs : !inJobs && view === v);
   return (
     <div className="cb">
       {head ? createPortal(actions, head) : head === null ? actions : null}
-      {s.mode !== "on" && <TestStrip mode={s.mode} />}
+      {s.mode !== "on" && !inJobs && <TestStrip mode={s.mode} />}
       <div className="cbBar">
         <nav className="cbTabs" aria-label="Colaborări">
           {tabs.map(([v, l, n, gold]) => (
-            <button key={v} type="button" className="cbTab" aria-current={view === v ? "page" : undefined} onClick={() => { setView(v); setNotifOpen(false); }}>
+            <button key={v} type="button" className="cbTab" aria-current={isOn(v) ? "page" : undefined}
+              onClick={() => { setNotifOpen(false); if (v === "jobs") toJobs(); else { leaveJobs(); setView(v); } }}>
               {l}{n > 0 && <span className={`cbBadge${gold ? " gold" : ""}`}>{n}</span>}
             </button>
           ))}
         </nav>
-        <FirmsSoon asked={firmsAsked} />
+        {!jobsOn && <FirmsSoon asked={firmsAsked} />}
       </div>
       <RecommendSplash activated={s.activated} />
       {toast && <div className="cbToast" role="status"><span>{toast}</span><button type="button" className="linkBtn" onClick={() => setToast("")}>Închide</button></div>}
 
-      {view === "feed" && <Feed s={s} hl={hl} reload={reload} flash={flash} openChat={openChat} toSettings={() => setView("settings")}
+      {inJobs && <Angajare initial={jobs} fresh={jobsFresh.current} onState={setJobs} />}
+      {!inJobs && view === "feed" && <Feed s={s} hl={hl} reload={reload} flash={flash} openChat={openChat} toSettings={() => setView("settings")}
         toMine={(tab, id) => { setView("mine"); setMineTab(tab); setMineHl(id ?? null); }} publish={() => setComposeOpen(true)} />}
-      {view === "mine" && <Mine s={s} tab={mineTab} setTab={setMineTab} hl={mineHl} reload={reload} flash={flash} openChat={openChat} openProfile={setColleague} />}
-      {view === "chat" && <Chat s={s} active={conv} setActive={setConv} reload={reload} flash={flash} openProfile={setColleague}
+      {!inJobs && view === "mine" && <Mine s={s} tab={mineTab} setTab={setMineTab} hl={mineHl} reload={reload} flash={flash} openChat={openChat} openProfile={setColleague} />}
+      {!inJobs && view === "chat" && <Chat s={s} active={conv} setActive={setConv} reload={reload} flash={flash} openProfile={setColleague}
         toPost={(c) => (c.role === "author" ? (setView("mine"), setMineTab(c.post.status === "finalizat" ? "done" : "posts"), setMineHl(c.post.id))
           : c.post.status === "active" ? (setView("feed"), setHl(c.post.id)) : (setView("mine"), setMineTab("req"), setMineHl(null)))} />}
-      {view === "settings" && <Zones s={s} onSaved={async (m) => { await reload(); flash(m); }} toFeed={() => setView("feed")} />}
+      {!inJobs && view === "settings" && <Zones s={s} onSaved={async (m) => { await reload(); flash(m); }} toFeed={() => setView("feed")} />}
       {profileOpen && <ProfileModal s={s} onClose={() => setProfileOpen(false)} onSaved={async () => { setProfileOpen(false); await reload(); flash("Profilul a fost salvat."); }} />}
       {colleague && <ColleagueModal uid={colleague} onClose={() => setColleague(null)} flash={flash} onChange={reload} />}
       {composeOpen && <ComposeModal s={s} prefill={prefill} onClose={() => setComposeOpen(false)}
-        onDone={async (m) => { setComposeOpen(false); await reload(); setView("feed"); flash(m); }} />}
+        onDone={async (m) => { setComposeOpen(false); await reload(); leaveJobs(); setView("feed"); flash(m); }} />}
+      {choiceOpen && jobs && <PublishChoice access={jobs.access} onCollab={() => setComposeOpen(true)} onClose={() => setChoiceOpen(false)} />}
     </div>
   );
 }
