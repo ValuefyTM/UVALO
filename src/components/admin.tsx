@@ -292,14 +292,17 @@ export function PromptEditor({ items }: { items: { key: string; name: string; de
 
 type CollabMode = "off" | "test" | "on";
 type Counts = Record<string, { all: number; test: number }>;
-const COUNT_LABEL: Record<string, string> = { profiles: "Profiluri", posts: "Anunțuri", requests: "Cereri de detalii", convs: "Conversații", messages: "Mesaje", notifs: "Notificări" };
+const COUNT_LABEL: Record<string, string> = { profiles: "Profiluri", posts: "Anunțuri", requests: "Cereri de detalii", convs: "Conversații", messages: "Mesaje", notifs: "Notificări",
+  applications: "Cereri la posturi", notes: "Note ale echipelor", stars: "Steluțe", views: "Vizualizări", alerts: "Alerte" };
 
 /** Colaborări: mode (Dezactivat / Test / Activ), the people in the test group, deleting the test data. */
 type Account = { id: string; name: string; email: string; anevar: string | null; sup: number; org: string | null };
-export function CollabAdmin({ mode: m0, users: u0, counts: c0, accounts, endpoint = "/api/admin/colaborari", name = "Colaborările", testNote }: {
+export function CollabAdmin({ mode: m0, users: u0, counts: c0, accounts, endpoint = "/api/admin/colaborari", name = "Colaborările", testNote, purge }: {
   mode: CollabMode; users: { id: string; name: string; email: string; anevar: string | null }[]; counts: Counts | null; accounts: Account[];
   /** the same panel for another module in test (Inspecții): its API, its name; without counts there is no "Date de test" card */
   endpoint?: string; name?: string; testNote?: React.ReactNode;
+  /** what the "Date de test" card says and asks for another module (Angajare) */
+  purge?: { hint: React.ReactNode; confirm: string };
 }) {
   const [mode, setMode] = useState(m0);
   const [users, setUsers] = useState(u0);
@@ -418,16 +421,110 @@ export function CollabAdmin({ mode: m0, users: u0, counts: c0, accounts, endpoin
               </tbody>
             </table>
           </div>
-          <p className="hint">Șterge tot ce s-a introdus cât timp modulul nu era „Activ”: profilurile, anunțurile, cererile, conversațiile, mesajele și notificările de test. Persoanele din test vor trece din nou prin activare. Statisticile de folosire rămân.</p>
+          <p className="hint">{purge?.hint ?? "Șterge tot ce s-a introdus cât timp modulul nu era „Activ”: profilurile, anunțurile, cererile, conversațiile, mesajele și notificările de test. Persoanele din test vor trece din nou prin activare. Statisticile de folosire rămân."}</p>
           <div className="actions" style={{ justifyContent: "flex-start" }}>
             <button type="button" className="btn btnDanger btnSm" disabled={!!busy || !testTotal}
-              onClick={() => confirm(`Ștergi definitiv cele ${testTotal} înregistrări de test din Colaborări? Nu se poate anula.`) && run("purge", { action: "purge" }, (d) => { setCounts(d.counts as Counts); setOk(`Am șters ${d.deleted} înregistrări de test.`); })}>
+              onClick={() => confirm(purge?.confirm.replace("{n}", String(testTotal)) ?? `Ștergi definitiv cele ${testTotal} înregistrări de test din Colaborări? Nu se poate anula.`) && run("purge", { action: "purge" }, (d) => { setCounts(d.counts as Counts); setOk(`Am șters ${d.deleted} înregistrări de test.`); })}>
               {busy === "purge" ? "Se șterge…" : "Șterge datele de test"}
             </button>
           </div>
         </section>}
       </div>
     </>
+  );
+}
+
+/** Angajare: who may publish ads (free for the offices now; only with the paid plan later) and the limits. */
+export function JobsSettings({ settings }: { settings: { access: "free" | "plan"; max_active: number; daily_apps: number } }) {
+  const [f, setF] = useState(settings);
+  const [saved, setSaved] = useState(settings);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const save = async () => {
+    if (f.access === "plan" && saved.access !== "plan"
+      && !confirm("Treci publicarea pe abonament? Doar firmele al căror plan are modulul „angajare” vor mai putea publica anunțuri noi. Anunțurile active rămân.")) return;
+    setBusy(true); setMsg("");
+    const e = await post("/api/admin/angajare", { action: "settings", ...f });
+    setBusy(false);
+    if (!e) setSaved(f);
+    setMsg(e ?? "Setările au fost salvate.");
+  };
+  const ACCESS: ["free" | "plan", string, string][] = [
+    ["free", "Gratuit pentru birouri", "Orice birou de evaluare (firmă cu funcția de birou) publică, prin titular sau administratori, cu limita de mai jos."],
+    ["plan", "Doar cu abonament", "Publică doar firmele al căror plan are modulul „angajare”, cu limita din plan (jobs_active); fără ea, limita de mai jos. Modulul se adaugă în planuri la lansarea abonamentului."],
+  ];
+  return (
+    <section className="card">
+      <div className="cardHead"><h2>Cine publică anunțuri</h2><span className={`pill ${saved.access === "free" ? "pillOk" : "pillInfo"}`}><i />{ACCESS.find((x) => x[0] === saved.access)![1]}</span></div>
+      <p className="hint">Evaluatorii văd anunțurile și aplică gratuit, după modul de lucru de mai sus. Aici se alege cine le poate publica: acum gratuit, iar la abonamentul pentru birouri doar planurile care îl includ, fără nicio schimbare în anunțuri sau în cereri.</p>
+      <div className="pickList" role="radiogroup" aria-label="Cine publică" style={{ maxHeight: "none" }}>
+        {ACCESS.map(([k, l, d]) => (
+          <label key={k} className="pickRow">
+            <input type="radio" name="jobs-access" checked={f.access === k} onChange={() => setF({ ...f, access: k })} />
+            <span><b>{l}</b><small>{d}</small></span>
+          </label>
+        ))}
+      </div>
+      <div className="cols">
+        <label className="field">Anunțuri active deodată, pe firmă <small className="muted">0 = fără limită</small>
+          <input className="input" type="number" min={0} max={100} value={f.max_active} onChange={(e) => setF({ ...f, max_active: Math.max(0, +e.target.value || 0) })} />
+        </label>
+        <label className="field">Cereri trimise de o persoană în 24 de ore
+          <input className="input" type="number" min={1} max={200} value={f.daily_apps} onChange={(e) => setF({ ...f, daily_apps: Math.max(1, +e.target.value || 1) })} />
+        </label>
+      </div>
+      {msg && <div role="status" className={msg.startsWith("Setările") ? "okMsg" : "error"}>{msg}</div>}
+      <div className="actions" style={{ justifyContent: "flex-start" }}>
+        <button type="button" className="btn btnNavy btnSm" disabled={busy} onClick={save}>{busy ? "…" : "Salvează"}</button>
+      </div>
+    </section>
+  );
+}
+
+type JobRow = { id: string; title: string; status: string; county: string | null; city: string | null; hidden_at: string | null; published_at: string | null; created_at: string;
+  test: number; org_name: string; author: string | null; apps: number; hired: number; views: number; confidential: number };
+const JOB_STATUS: Record<string, string> = { activ: "Activ", pauza: "Pe pauză", ocupat: "Ocupat", inchis: "Închis" };
+
+/** Angajare → the published ads, newest first: the firm, the counts and „Ascunde” (moderation, e.g. after a report). */
+export function JobsPosts({ rows: r0 }: { rows: JobRow[] }) {
+  const [rows, setRows] = useState(r0);
+  const [busy, setBusy] = useState("");
+  const [msg, setMsg] = useState("");
+  const hide = async (r: JobRow, on: boolean) => {
+    if (on && !confirm(`Ascunzi anunțul „${r.title}”? Iese din lista de posturi și nu mai primește cereri; firma îl vede în continuare.`)) return;
+    setBusy(r.id); setMsg("");
+    const e = await post("/api/admin/angajare", { action: "hide", id: r.id, on });
+    setBusy("");
+    if (e) return setMsg(e);
+    setRows((l) => l.map((x) => (x.id === r.id ? { ...x, hidden_at: on ? new Date().toISOString() : null } : x)));
+  };
+  const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("ro-RO", { day: "numeric", month: "short", year: "numeric", timeZone: "Europe/Bucharest" }) : "—");
+  return (
+    <section className="card flush" id="anunturi">
+      <div className="cardHead" style={{ padding: "16px 18px 0" }}><h2>Anunțurile publicate</h2><span className="pill"><i />{rows.length}</span></div>
+      <p className="hint" style={{ padding: "0 18px" }}>Toate anunțurile ieșite din ciornă, cele mai noi întâi. „Ascunde” scoate un anunț din lista de posturi (de exemplu după o raportare: raportările vin pe emailul super-adminilor); firma îl vede în continuare.</p>
+      {msg && <div role="alert" className="error" style={{ margin: "0 18px" }}>{msg}</div>}
+      <div className="tableWrap">
+        <table className="table">
+          <thead><tr><th>Anunț</th><th>Firmă</th><th>Stare</th><th className="r">Cereri</th><th className="r">Angajați</th><th className="r">Văzut</th><th>Publicat</th><th /></tr></thead>
+          <tbody>
+            {rows.length === 0 && <tr><td colSpan={8} className="muted">Niciun anunț publicat încă.</td></tr>}
+            {rows.map((r) => (
+              <tr key={r.id}>
+                <td><b>{r.title}</b><div className="muted" style={{ fontSize: 12 }}>{[r.city || r.county, r.confidential ? "confidențial" : null, r.test ? "în test" : null].filter(Boolean).join(" · ")}</div></td>
+                <td>{r.org_name}{r.author && <div className="muted" style={{ fontSize: 12 }}>{r.author}</div>}</td>
+                <td>{r.hidden_at ? <span className="pill pillWarn"><i />Ascuns</span> : <span className={`pill ${r.status === "activ" ? "pillOk" : ""}`}><i />{JOB_STATUS[r.status] ?? r.status}</span>}</td>
+                <td className="r">{r.apps}</td>
+                <td className="r">{r.hired}</td>
+                <td className="r">{r.views}</td>
+                <td className="nowrap">{day(r.published_at ?? r.created_at)}</td>
+                <td className="r"><button type="button" className={`linkBtn${r.hidden_at ? "" : " danger"}`} disabled={!!busy} onClick={() => hide(r, !r.hidden_at)}>{busy === r.id ? "…" : r.hidden_at ? "Arată din nou" : "Ascunde"}</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
   );
 }
 

@@ -122,7 +122,11 @@ export async function contextOf(db: D1Database, user: User, session: Session): P
   // Per-member access (Firma mea → Utilizatori → „Acces”): a member may be limited to some of the firm's tools, e.g. an
   // assistant without an ANEVAR card who only needs the locator. Owners, administrators and super-admins keep everything.
   const limit = !sup && role === "member" ? parseMemberModules(orgs.find((o) => o.org_id === orgId)?.modules) : null;
-  const allowed = limit ? modules.filter((m) => limit.includes(m)) : modules;
+  const allowed = (limit ? modules.filter((m) => limit.includes(m)) : modules).filter((m) => m !== "angajare");
+  // Angajare (Colaborări → Angajare: job ads from valuation offices): by its mode, after the per-member limit, because looking
+  // for a job is personal. Publishing is checked apart (publishAccess in jobs.ts: offices, and later the plan).
+  const ja = await modeSettings(db, "angajare");
+  if (sup || (!off.includes("angajare") && modeAllowed(ja, { super: sup, userId: user.id, hasAccess: !!org && !block }))) allowed.push("angajare");
   const linkAdmin = (await db.prepare("SELECT org_id FROM office_links WHERE user_id = ? AND status = 'active' AND admin = 1").bind(user.id).all<{ org_id: string }>()
     .catch(() => ({ results: [] as { org_id: string }[] }))).results.map((r) => r.org_id);
   const hn = await modeSettings(db, "acasa");

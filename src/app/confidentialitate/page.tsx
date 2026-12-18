@@ -46,6 +46,7 @@ export default function Confidentialitate() {
             (Contul meu → Notificări) sau din setările telefonului.</li>
           <li><b>Feedback</b>: mesajele trimise din butonul „Feedback”, cu pagina de pe care le-ai trimis, browserul și dacă vrei răspuns pe email. Le citesc doar administratorii UVALO.</li>
           <li><b>Colaborări</b> (când modulul îți este disponibil și îl activezi): profilul de colaborare (experiența, competențele, disponibilitatea, permisul, despre tine), locația de bază și zonele de acoperire, anunțurile pe care le publici, cererile de detalii, mesajele din conversații și notificările din aplicație. Pentru anunțurile noi din zonele tale îți trimitem și un email cu un link de autentificare valabil 3 zile (îl poți opri din „Zone de acoperire”). Profilul și mesajul tău le vede autorul anunțului la care ceri detalii; telefonul și emailul se văd între voi doar după ce începe conversația. Localitatea și adresa de bază se transformă în coordonate prin Google, ca să calculăm distanțele.</li>
+          <li><b>Angajare</b> (posturile publicate de birourile de evaluare, în Colaborări → Angajare): alertele tale (județe, tipuri de post, notificări push sau un email pe zi), anunțurile salvate și cererile pe care le trimiți: mesajul, răspunsurile la întrebările firmei, experiența declarată, disponibilitatea, așteptările, CV-ul (PDF, opțional) și, doar dacă bifezi, istoricul din Colaborări și numărul inspecțiilor finalizate cu aplicația în ultimele 12 luni. CV-ul păstrat în cont și copia atașată fiecărei cereri se păstrează într-un spațiu de stocare privat (Cloudflare R2). Firma la care aplici vede cererea împreună cu profilul tău (numele, poza, legitimația și specializările din Tabloul ANEVAR, județul și profilul din Colaborări); telefonul îl vede doar după ce deschide conversația, iar emailul nu îl vede. Pentru birouri: anunțurile publicate, conversațiile cu candidații, notele interne și steluțele echipei, pe care le vede doar firma, nu și candidatul. Dacă raportezi un anunț, motivul ajunge doar la administratorii UVALO.</li>
         </ul>
         <p>Nu prelucrăm categorii speciale de date și nu luăm decizii automate cu efect juridic asupra ta.</p>
       </section>
@@ -114,6 +115,7 @@ export default function Confidentialitate() {
           <li><b>OpenStreetMap</b> (Overpass și Nominatim): dotările și străzile din jurul amplasamentului și căutarea adreselor în localizatorul de comparabile. Primesc doar coordonatele zonei sau adresa căutată, direct din browserul tău, fără date despre cont.</li>
           <li><b>Membrii firmei tale</b>: titularul și administratorii contului firmei văd cine folosește locurile firmei și activitatea din cadrul firmei.</li>
           <li><b>Colegii din Colaborări</b>: profilul tău de colaborare îl văd autorii anunțurilor la care ceri detalii; anunțurile tale le văd evaluatorii din zonă; telefonul și emailul, doar colegul cu care ai început o conversație.</li>
+          <li><b>Firmele la care aplici (Angajare)</b>: cererea, CV-ul și profilul tău le văd titularul și administratorii biroului care a publicat anunțul; telefonul, doar după ce deschid conversația. Anunțurile biroului tău le văd utilizatorii care au acces la modul.</li>
         </ul>
         <p>Unii furnizori prelucrează date și în afara Spațiului Economic European (de exemplu în SUA). În aceste cazuri transferul se face pe baza Cadrului UE–SUA privind protecția datelor sau a clauzelor contractuale standard aprobate de Comisia Europeană. Putem transmite date autorităților doar când legea ne obligă.</p>
       </section>
@@ -121,7 +123,7 @@ export default function Confidentialitate() {
       <section id="pastrare">
         <h2>9. Cât timp le păstrăm</h2>
         <ul>
-          <li>Datele contului și ale firmei: cât timp contul este activ. Când îți închizi singur contul, istoricul rămâne păstrat ca să-l poți redeschide; la cererea ta ștergem datele. După închiderea contului le ștergem sau le anonimizăm în cel mult 12 luni, cu excepția celor pe care legea ne obligă să le păstrăm mai mult (de exemplu documentele contabile).</li>
+          <li>Datele contului și ale firmei: cât timp contul este activ. Când îți închizi singur contul, istoricul rămâne păstrat ca să-l poți redeschide (în afară de cererile și CV-urile din Angajare, vezi mai jos); la cererea ta ștergem datele. După închiderea contului le ștergem sau le anonimizăm în cel mult 12 luni, cu excepția celor pe care legea ne obligă să le păstrăm mai mult (de exemplu documentele contabile).</li>
           <li>Codurile de autentificare expiră în 15 minute; sesiunile, în cel mult 60 de zile sau la deconectare.</li>
           <li>Jurnalul de activitate: cât timp contul este activ, apoi ca mai sus.</li>
           <li>Solicitările de cont respinse: cel mult 12 luni.</li>
@@ -129,6 +131,7 @@ export default function Confidentialitate() {
           <li>Documentele și fotografiile atașate la o inspecție: cât timp există inspecția și contul, până le ștergi.</li>
           <li>Comparabilele trimise din UVALO pentru Chrome în Word: cel mult 7 zile, sau până la următoarea trimitere.</li>
           <li>Colaborări: profilul, anunțurile și conversațiile cât timp contul este activ; anunțurile arhivate rămân doar pentru tine și pentru cei cu care ai discutat. Datele introduse în perioada de test a modulului se pot șterge la încheierea testului.</li>
+          <li>Angajare: cererile, conversațiile și CV-urile atașate se șterg la 6 luni după închiderea anunțului (anunțul rămâne, fără ele). Când îți retragi o cerere, conținutul ei și CV-ul se șterg imediat; când îți închizi contul, cererile deschise se retrag și CV-urile se șterg. CV-ul păstrat în cont îl ștergi oricând din Angajare. Datele introduse în perioada de test a modulului se pot șterge la încheierea testului.</li>
         </ul>
       </section>
 

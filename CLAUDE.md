@@ -563,7 +563,7 @@ Timișoara (`COMPANY` în `src/components/LegalPage.tsx`). UVALO e un produs sep
 ## Colaborări (`/colaborari`, modulul `colaborari`)
 
 - Lucrări ocazionale între evaluatori (inspecție / raport + inspecție), după mockup-ul din canvas „UVALO — Colaborări”.
-  Tab-ul „Angajare” (anunțuri de la firme) afișează doar „În curând”.
+  Fila „Angajare” (posturi de la birourile de evaluare) e descrisă mai jos, la „Angajare”.
 - **Moduri** (Admin → Instrumente → Colaborări, `app_settings` cheia `collab` = `{mode, users}`; grupul de test se alege din lista conturilor active, cu căutare și bife — acțiunea `add_many`): `off` (implicit; doar
   super-adminii), `test` (super-adminii + `users`, indiferent de abonament), `on` (toți cei fără blocaj). Doar evaluatorii
   (cu `anevar_no`) și super-adminii: membrii unui birou fără legitimație nu primesc modulul. Nu e în planuri:
@@ -655,6 +655,64 @@ Timișoara (`COMPANY` în `src/components/LegalPage.tsx`). UVALO e un produs sep
 - Evenimente `colaborari`: `page`, `profile`, `post`, `post_edit`, `post_delete`, `request`, `refuse`, `open_chat`, `pick`, `post_status`, `finish`
   și `review` (meta `{rating}`), `extend`, `slot`, `accept_slot`, `addr`, `file` (meta `{doc}`); mesajele, vizualizările și citirile nu se numără
   (meta `{test:1}` în test).
+
+## Angajare (Colaborări → Angajare, modulul `angajare`)
+
+- Posturi publicate de **birourile de evaluare** (angajare sau colaborare de durată), după canvasul „UVALO — Angajare”
+  (https://claude.ai/artifact/DqfVGQSLxrqrFA2a8s4iip, etapele E1 + E2; **E0 = abonamentul plătit, neimplementat**). Migrația 0049: `job_posts`, `job_applications`
+  (o cerere deschisă pe anunț și persoană — index unic parțial `stage <> 'retras'`), `job_messages`, `job_notes` + `job_stars` (doar firma le vede), `job_views`,
+  `job_saved`, `job_alerts`, `job_cv`. Logica în `src/lib/jobs.ts` (server) + `src/lib/jobs-shared.ts` (constante și funcții pure, și pentru browser:
+  `STAGES`, `REJECT`, `HIRE_KINDS`, `CAND_STEPS`, `matchOf`, `rejectText`, `firmLabel`…). **Componentele client nu importă valori din `@/lib/jobs`**, doar `import type`.
+- **Cine vede modulul** = modul lui (Admin → Instrumente → Angajare, `app_settings` `angajare_mode` = `{mode, users}` prin `modmode.ts`; migrația îl pune pe
+  **Test**): în `contextOf()` (`access.ts`) `angajare` se scoate din limita per membru (căutarea unui post e personală) și se adaugă după mod (sau pentru
+  super-admini), dacă nu e oprit din `off`. Merge și pentru cei fără legitimație (posturile cu „Fără legitimație”, `visibleTo`); cine are Angajare fără
+  Colaborări primește doar posturile (pagina `/colaborari` cu titlul „Angajare”, pe telefon tab-ul „Angajare”). Datele scrise cât modul ≠ `on` au `test = 1`
+  („Șterge datele de test” = `purgeJobsTest`, cu CV-urile); notificările merg în test doar la grupul de test și super-admini (`allowedIds`).
+- **Poarta pentru abonament** (gratuit acum, limitabil la paywall): `app_settings` `angajare` = `{access: free | plan, max_active, daily_apps}` (`jobSettings`,
+  implicit `free` / 0 = fără limită / 20 de cereri pe zi de persoană), editat în admin („Cine publică anunțuri”). `publishAccess(c)` → `{ok, kind: ok | module | noOrg |
+  noOffice | noAdmin | plan, active, limit}`: publică doar titularul / administratorii unei firme cu **funcția de birou** (`orgs.office_at`; super-adminii și ei);
+  cu `access = plan` doar firmele al căror plan are modulul `angajare` (`orgs.modules`), cu limita `plans.limits.jobs_active` (altfel `max_active`). La E0:
+  planul plătit primește `angajare` în module + `limits.jobs_active`, apoi comutatorul trece pe „Doar cu abonament” (nu există încă editor de planuri în admin).
+- **Web** (`/colaborari?view=jobs`, fila „Angajare” cu contor; `src/components/Angajare.tsx` = partea candidatului, `AngajareFirm.tsx` = partea firmei,
+  `AngajareBits.tsx` = bucăți comune; stiluri `.jb*`): posturile deschise cu potrivirea față de Tablou și profilul din Colaborări („Îndeplinești N din M
+  cerințe”), alertele mele (județe, tipuri, angajat / colaborator, push + email zilnic), salvate, „Cererile mele” (pașii `CAND_STEPS`, conversația, invitația
+  în birou, „Retrage cererea” = conținutul și CV-ul șterse imediat), CV-ul din cont (PDF ≤ 5 MB; fiecare cerere primește copia ei). Aplicarea refolosește ce
+  știe UVALO (mesaj, răspunsurile la cele max. 3 întrebări, experiența, permisul doar dacă anunțul îl cere, disponibilitatea, așteptările, bifele „trimite
+  istoricul din Colaborări” / „numărul inspecțiilor finalizate în 12 luni”). **Firma**: „Anunțurile firmei” (contoare pe etape, noi, văzut de N), formularul
+  în 5 pași (Postul / Cerințe / Oferta / Candidatura / Publicare, ciorna se salvează singură, „Cine e anunțat” = alertele potrivite numărate, `reachOf`),
+  anunț confidențial („Firmă de evaluare din <județ>” până la deschiderea conversației), cererile pe etape (Noi / În discuție / Interviu / Ofertă / Angajați /
+  Respinși) cu mutare în bloc și „Respinge politicos” (motivul schimbă doar fraza, `REJECT`), profilul candidatului (cerințele bifate, CV, istoric, notele și
+  steluțele echipei, jurnalul), cardul de interviu (zi + oră + loc, acceptat de candidat), invitația în birou (`HIRE_KINDS`: evaluator în birou = membru, ocupă
+  loc; angajat / colaborator asociat = `office_links` prin `linkAction`; opțional „Postul e ocupat” care răspunde automat celorlalți), Pauză / Prelungește /
+  Ocupat / Închide (`closeOpen` = răspuns politicos tuturor cererilor deschise). Telefonul candidatului apare firmei doar după „Deschide conversația”;
+  **emailul niciodată**. Adrese: `?view=jobs&post=|app=|cand=|firm=<id>`, `&edit=new|<id>` (formularul).
+- **API** `/api/angajare`: GET = starea (`jobsState`), `?post=` / `?app=` / `?inbox=<anunț>` / `?cand=<cerere>`; POST multipart = `apply` / `cv`, JSON `{action}`
+  (firma: draft, publish, edit, delete_draft, status, extend, reach, open_chat, stage, reject, note, note_delete, stars, hire; ambele: message, slot,
+  accept_slot; candidatul: withdraw, hire_answer, alerts, save, report, cv_delete, read). CV-urile: R2 `FILES`, chei `jobs/cv/<user>.pdf` (contul) și `jobs/<anunț>/<cerere>.pdf`, servite de `/api/angajare/cv?me=1|app=`
+  (candidatul și firma). Evenimente `angajare`: `page`, `apply`, `cv`, `publish`, `edit`, `status` (meta `{to}`), `extend`, `open_chat`, `stage`, `reject`
+  (`{reason, n}`), `hire` (`{kind}`), `slot`, `accept_slot`, `withdraw`, `hire_answer`, `alerts`, `report`.
+- **Notificări**: rânduri în `collab_notifs` cu tipul „Angajare · …” (clopoțelul Colaborărilor; `go = {view: "jobs", sub: post|app|cand|inbox, id}`), push prin
+  abonările aplicației de inspecții, emailuri (cerere nouă la destinatarii aleși pe anunț — `receivers` / `digest` each | daily —, invitație, răspuns,
+  alerte zilnice). Legături push spre aplicație: `/?collab=jobs&job=<anunț>`, `&tab=mine`, `&app=<cerere>`, `&cand=<cerere>`, `&firm=<anunț>`.
+  **Cron** (`jobsCron` din `/api/m/cron`): la termen firma e întrebată „Prelungește / Postul e ocupat / Închide”, fără răspuns în 7 zile anunțul se închide
+  singur (`close_reason = auto`, candidații primesc răspuns); memento cu o oră înainte de interviu; la 8:00 rezumatele zilnice; **retenția**: cererile și
+  CV-urile anunțurilor închise de peste 6 luni se șterg (anunțul rămâne).
+- **Telefon** (`src/components/mobile/MobileJobs.tsx`, în `MobileCollab`; `/api/m/state` dă `jobsOn`): tab-ul „Posturi” în Colaborări (cu „+” pentru
+  publicare) sau, fără Colaborări, tab-ul „Angajare” cu clopoțelul lui; chip-urile Alertele mele / Toată țara / Cererile mele / Salvate / Anunțurile firmei;
+  ecranele anunțului (cu raportare), aplicării, cererii mele (conversația, invitația, retragerea), cererilor unui anunț (etape, selecție în bloc, răspuns
+  politicos, închidere / prelungire), candidatului (etapa, interviul, invitația, steluțele și notele echipei), alertelor, notificărilor — toate în istoricul
+  aplicației (`JView`). Publicarea și editarea unui anunț se fac pe web (link spre `/colaborari?view=jobs&edit=…`). Starea în `localStorage` `jobs-state`.
+- **Acasă nouă** (`jobsTodo` în „Necesită atenția ta”): invitație în birou, interviu propus, „N cereri noi la postul tău”, „Termenul anunțului a trecut”.
+- **Admin → Instrumente → Angajare** (`/admin/instrumente/angajare`, API `/api/admin/angajare`): modul + grupul de test (`CollabAdmin`), „Șterge datele de test”,
+  „Cine publică anunțuri” (`JobsSettings`: gratuit pentru birouri / doar cu abonament, max. anunțuri active, cereri pe zi), cifrele, anunțurile cu „Ascunde” /
+  „Arată din nou” (`JobsPosts`, `#anunturi`, moderare `hidden_at`; raportările vin pe email aici) și cine a cerut să posteze.
+- **Conturi** (`merge.ts`): unirea mută anunțurile (`created_by`, `receivers`), cererile (o cerere deschisă dublă pe același anunț: rămâne a contului păstrat),
+  `seen_by` / `opened_by` / `hire_by`, mesajele, notele, steluțele, vizualizările, salvatele, alertele, CV-ul (dublurile se șterg, cu fișierele din R2) și
+  grupul de test din `angajare_mode`; ștergerea dă anunțurile altui administrator al firmei (titularul întâi) sau le șterge cu cererile, șterge cererile, CV-urile
+  (și din R2), notele, steluțele, alertele; mesajele scrise pentru firmă rămân fără autor. **Închiderea contului** (`jobsOnClose`): cererile deschise se retrag
+  (conținut și CV-uri șterse), alertele se opresc, CV-ul din cont se șterge, anunțurile conduse singur se închid cu răspuns politicos.
+- Textele legale (18 dec 2026): confidențialitate (datele din Angajare, cine le vede, retenția de 6 luni, închiderea contului) și termeni (secțiunea 7
+  „Angajare în birourile de evaluare”: UVALO nu e parte în angajare, fără anunțuri discriminatorii, datele candidaților doar pentru selecție).
 
 ## Inspecții (`/inspectii`, modulul `inspectii`) — lansat pentru toți
 

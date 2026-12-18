@@ -22,7 +22,7 @@ export function ToolAnalytics({ u, events, targetLabel, locates }: { u: Usage; e
         <div className="kpi"><small>Utilizatori de la început</small><b>{u.k.usersAll}</b></div>
       </div>
       <DayBars days={u.days} label="Folosire pe zi, ultimele 30 de zile" />
-      <CountTable title="Ce se folosește (30 de zile)" rows={u.actions.map((a) => [actionLabel(a.action), a.n, a.u])} head={["Acțiune", "De câte ori", "Persoane"]} empty="Nicio folosire în ultimele 30 de zile." />
+      <CountTable title="Ce se folosește (30 de zile)" rows={u.actions.map((a) => [actionLabel(a.action, u.module), a.n, a.u])} head={["Acțiune", "De câte ori", "Persoane"]} empty="Nicio folosire în ultimele 30 de zile." />
       {targetLabel && <CountTable title={`${targetLabel} (30 de zile)`} rows={u.targets.map((t) => [t.target, t.n, t.u])} head={["Imobil", "De câte ori", "Persoane"]} empty="—" />}
       <section className="card flush">
         <div className="cardHead"><h2>Cine îl folosește (30 de zile)</h2></div>

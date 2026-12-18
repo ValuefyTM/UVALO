@@ -7,6 +7,7 @@ import {
   type CollabMode, type Kind, type Rating,
 } from "@/lib/collab-shared";
 import { nr } from "@/lib/plural";
+import { isJSub, jobsCount, jobsGo, JobsHome, JobsScreen, useJobs, type JCtx, type JSub, type JTab } from "./MobileJobs";
 import { shrink } from "./store";
 
 /*
@@ -25,11 +26,12 @@ type Conv = State["convs"][number];
 type Notif = State["notifs"][number];
 type Colleague = NonNullable<Awaited<ReturnType<typeof colleagueProfile>>>;
 
-export type CTab = "feed" | "mine" | "chat" | "new";
+export type CTab = "feed" | "jobs" | "mine" | "chat" | "new";
 export type MineTab = "posts" | "req" | "done";
-/** An inner screen of the tab: a post, a conversation, the zone, the notifications, editing my post, a colleague's profile. */
-export type CSub = { s: "post"; id: string; ask?: boolean } | { s: "conv"; id: string } | { s: "zone"; then?: string } | { s: "notifs" } | { s: "edit"; id: string } | { s: "profile"; uid: string };
-export type CView = { tab?: CTab; mt?: MineTab; hl?: string; sub?: CSub };
+/** An inner screen of the tab: a post, a conversation, the zone, the notifications, editing my post, a colleague's profile; the Angajare screens (JSub, "j…"). */
+export type CSub = { s: "post"; id: string; ask?: boolean } | { s: "conv"; id: string } | { s: "zone"; then?: string } | { s: "notifs" } | { s: "edit"; id: string } | { s: "profile"; uid: string }
+  | JSub;
+export type CView = { tab?: CTab; mt?: MineTab; hl?: string; sub?: CSub; jt?: JTab };
 
 /* ---------- small helpers ---------- */
 
@@ -162,8 +164,8 @@ type Ctx = {
 
 /* ---------- the tab ---------- */
 
-export function MobileCollab({ on, app, say, pos, onMe, me, view, nav, back, onCount, onInsp }: {
-  on: boolean; app: string; online?: boolean; say: (m: string) => void; pos: React.RefObject<[number, number] | null>; onMe: () => void; me?: ReactNode;
+export function MobileCollab({ on, jobsOn, app, say, pos, onMe, me, view, nav, back, onCount, onInsp }: {
+  on: boolean; jobsOn?: boolean; app: string; online?: boolean; say: (m: string) => void; pos: React.RefObject<[number, number] | null>; onMe: () => void; me?: ReactNode;
   view: CView; nav: (v: CView, replace?: boolean) => void; back: () => void; onCount?: (n: number) => void; onInsp?: (id: string) => void;
 }) {
   const [st, setSt] = useState<State | null>(readCache);
@@ -197,7 +199,14 @@ export function MobileCollab({ on, app, say, pos, onMe, me, view, nav, back, onC
     const t = setInterval(() => { if (document.visibilityState === "visible") void load(); }, 30000);
     return () => clearInterval(t);
   }, [on, load]);
-  useEffect(() => { if (st) onCount?.(st.notifs.filter((n) => !n.read).length); }, [st, onCount]);
+  // Colaborări → Posturi (Angajare): its own state; without Colaborări the tab is only Angajare
+  const jobs = useJobs(!!jobsOn);
+  const reloadJobs = jobs.load;
+  // the bottom menu's dot: the unread notifications (the Colaborări ones include the Angajare ones; without Colaborări only these)
+  useEffect(() => {
+    if (on) { if (st) onCount?.(st.notifs.filter((n) => !n.read).length); }
+    else if (jobsOn && jobs.js) onCount?.(jobs.js.notifs.filter((n) => !n.read).length);
+  }, [on, st, jobsOn, jobs.js, onCount]);
 
   // back on the tab's main screen: fresh data, and the list where it was
   const mainY = useRef(0), hadSub = useRef(false);
@@ -207,8 +216,9 @@ export function MobileCollab({ on, app, say, pos, onMe, me, view, nav, back, onC
     hadSub.current = false;
     const y = mainY.current;
     requestAnimationFrame(() => window.scrollTo(0, y));
-    void load();
-  }, [view.sub, load]);
+    if (on) void load();
+    if (jobsOn) void reloadJobs();
+  }, [view.sub, load, on, jobsOn, reloadJobs]);
   const go = useCallback((v: CView, replace?: boolean) => { if (!view.sub && v.sub) mainY.current = window.scrollY; nav(v, replace); }, [nav, view.sub]);
 
   const act: Act = useCallback(async (key, body, ok) => {
@@ -224,16 +234,35 @@ export function MobileCollab({ on, app, say, pos, onMe, me, view, nav, back, onC
   }, [load, say]);
 
   const meBtn = <button type="button" className="mbAv" onClick={onMe} aria-label="Contul meu">{me}</button>;
-  const head = (sub: string, bell?: ReactNode) => (
+  const head = (sub: string, bell?: ReactNode, title = "Colaborări") => (
     <header className="mbHead mcHead">
-      <div className="mbHeadRow"><span><b>Colaborări</b><small>{sub}</small></span><span className="mbHeadBtns">{bell}{meBtn}</span></div>
+      <div className="mbHeadRow"><span><b>{title}</b><small>{sub}</small></span><span className="mbHeadBtns">{bell}{meBtn}</span></div>
     </header>
   );
+  const jc: JCtx | null = jobsOn && jobs.js ? {
+    s: jobs.js, load: reloadJobs, say, back, app,
+    view: { jt: view.jt, sub: isJSub(view.sub) ? view.sub : undefined },
+    nav: (v, r) => go({ tab: "jobs", jt: v.jt ?? view.jt, sub: v.sub }, r),
+  } : null;
+  const jobsWait = <div className="mbBody">{jobs.err ? <p className="mbErr" role="alert">{jobs.err}</p> : <p className="mbEmpty">Se încarcă posturile…</p>}</div>;
+  // Angajare without Colaborări: the tab is the posts (Posturi), with its own bell
+  if (!on && jobsOn) {
+    if (!jc) return <>{head("Posturi în firmele de evaluare", undefined, "Angajare")}{jobsWait}</>;
+    if (isJSub(view.sub)) return <JobsScreen c={jc} sub={view.sub} />;
+    const jn = jc.s.notifs.filter((n) => !n.read).length;
+    const jbell = (
+      <button type="button" className="mbBell" onClick={() => go({ tab: "jobs", jt: view.jt, sub: { s: "jnotifs" } })} aria-label={jn ? `Notificări, ${jn} noi` : "Notificări"}>
+        {Ico.bell}{jn > 0 && <i>{jn > 9 ? "9+" : jn}</i>}
+      </button>
+    );
+    return <>{head("Posturi în firmele de evaluare", jbell, "Angajare")}<div className="mbBody mcBody">{jobs.err && <p className="mbErr" role="alert">{jobs.err}</p>}<JobsHome c={jc} /></div></>;
+  }
   if (!on) return <>{head("Lucrări între evaluatori, în zona ta")}<div className="mbBody"><div className="mbSoon"><b>În curând</b><small>Colaborările nu sunt încă deschise pentru contul tău.</small></div></div></>;
   if (!st) return <>{head("Lucrări între evaluatori, în zona ta")}<div className="mbBody">{err ? <p className="mbErr" role="alert">{err}</p> : <p className="mbEmpty">Se încarcă…</p>}</div></>;
 
   const c: Ctx = { st, busy, act, say, view, nav: go, back, here, locate: () => locate(true), app, onInsp, load };
   const sub = view.sub;
+  if (isJSub(sub)) return jc ? <JobsScreen c={jc} sub={sub} /> : <>{head("Angajare · posturi în firmele de evaluare")}{jobsWait}</>;
   if (sub?.s === "post") return <PostScreen key={sub.id} c={c} id={sub.id} ask={!!sub.ask} saved={saved.has(sub.id)} onSave={() => toggleSaved(sub.id)} />;
   if (sub?.s === "conv") return <ChatScreen key={sub.id} c={c} id={sub.id} />;
   if (sub?.s === "zone") return <ZoneScreen c={c} then={sub.then} />;
@@ -241,13 +270,15 @@ export function MobileCollab({ on, app, say, pos, onMe, me, view, nav, back, onC
   if (sub?.s === "edit") return <EditScreen c={c} id={sub.id} />;
   if (sub?.s === "profile") return <ProfileScreen key={sub.uid} c={c} uid={sub.uid} />;
 
-  const tab = view.tab ?? "feed";
-  const setTab = (t: CTab) => { nav({ tab: t, mt: view.mt }, true); window.scrollTo(0, 0); };
+  const tab = view.tab === "jobs" && !jobsOn ? "feed" : view.tab ?? "feed";
+  const setTab = (t: CTab) => { nav({ tab: t, mt: view.mt, jt: view.jt }, true); window.scrollTo(0, 0); };
+  const jobsN = jobsCount(jobs.js);
   const unreadN = st.notifs.filter((n) => !n.read).length;
   const msgN = st.convs.reduce((n, x) => n + x.unread, 0);
   const mineN = st.mine.reduce((n, p) => n + p.requests.filter((r) => r.status === "nou").length, 0)
     + st.mine.filter((p) => p.expire_asked_at && (p.status === "active" || p.status === "inlucru")).length;
-  const subT = tab === "feed" ? (st.profile ? zoneSummary(st.profile) : "Lucrări între evaluatori, în zona ta") : tab === "mine" ? "Anunțurile mele" : tab === "chat" ? "Conversațiile cu colegii" : "Anunț nou pentru colegi";
+  const subT = tab === "feed" ? (st.profile ? zoneSummary(st.profile) : "Lucrări între evaluatori, în zona ta") : tab === "jobs" ? "Angajare · posturi în firmele de evaluare"
+    : tab === "mine" ? "Anunțurile mele" : tab === "chat" ? "Conversațiile cu colegii" : "Anunț nou pentru colegi";
   const bell = (
     <button type="button" className="mbBell" onClick={() => go({ ...view, sub: { s: "notifs" } })} aria-label={unreadN ? `Notificări, ${unreadN} noi` : "Notificări"}>
       {Ico.bell}{unreadN > 0 && <i>{unreadN > 9 ? "9+" : unreadN}</i>}
@@ -259,14 +290,16 @@ export function MobileCollab({ on, app, say, pos, onMe, me, view, nav, back, onC
       {head(subT, bell)}
       <div className="mbBody mcBody">
         {st.mode !== "on" && <small className="mcTest">Colaborările sunt în test: anunțurile de acum se pot șterge la lansare.</small>}
-        <div className="mcTabs" role="tablist" aria-label="Colaborări">
+        <div className={`mcTabs${jobsOn ? " five" : ""}`} role="tablist" aria-label="Colaborări">
           <button type="button" role="tab" aria-selected={tab === "feed"} onClick={() => setTab("feed")}>Anunțuri</button>
+          {jobsOn && <button type="button" role="tab" aria-selected={tab === "jobs"} onClick={() => setTab("jobs")}>Posturi{jobsN ? <i className="mcBadge gold">{jobsN > 9 ? "9+" : jobsN}</i> : null}</button>}
           <button type="button" role="tab" aria-selected={tab === "mine"} onClick={() => setTab("mine")}>Ale mele{mineN ? <i>{mineN}</i> : null}</button>
           <button type="button" role="tab" aria-selected={tab === "chat"} onClick={() => setTab("chat")}>Mesaje{msgN ? <i>{msgN}</i> : null}</button>
-          <button type="button" role="tab" aria-selected={tab === "new"} className="mcNewTab" onClick={() => setTab("new")}>+ Postează</button>
+          <button type="button" role="tab" aria-selected={tab === "new"} className="mcNewTab" aria-label={jobsOn ? "Postează un anunț" : undefined} onClick={() => setTab("new")}>{jobsOn ? "+" : "+ Postează"}</button>
         </div>
         {err && <p className="mbErr" role="alert">{err}</p>}
         {tab === "feed" && <Feed c={c} saved={saved} flt={flt ?? (canZone ? "zone" : "all")} setFlt={setFlt} near={near} setNear={setNear} />}
+        {tab === "jobs" && (jc ? <JobsHome c={jc} /> : <p className="mbEmpty">{jobs.err || "Se încarcă posturile…"}</p>)}
         {tab === "mine" && <Mine c={c} />}
         {tab === "chat" && <Convs c={c} only={only} setOnly={setOnly} />}
         {tab === "new" && <PostForm c={c} />}
@@ -1067,6 +1100,7 @@ function NotifScreen({ c }: { c: Ctx }) {
   const open = (n: Notif) => {
     if (!n.read) void call({ action: "read", id: n.id });
     const g = n.go as { view?: string; hl?: string; tab?: string; conv?: string };
+    if (g.view === "jobs") return c.nav({ tab: "jobs", ...jobsGo(n.go as Record<string, unknown>) }, true);
     if (g.view === "chat" && g.conv) return c.nav({ tab: "chat", sub: { s: "conv", id: g.conv } }, true);
     if (g.view === "mine") return c.nav({ tab: "mine", mt: g.tab === "req" ? "req" : g.tab === "done" ? "done" : "posts", hl: g.hl }, true);
     if (g.view === "settings") return c.nav({ tab: "feed", sub: { s: "zone" } }, true);

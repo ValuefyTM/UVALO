@@ -211,7 +211,7 @@ export default async function Site() {
           <div className="ldPanel ldSmallPanel">
             <span className="ldEyebrow">PENTRU FIRME DE EVALUARE · ÎN CURÂND</span>
             <b className="ldH ldH4">Firmele vor putea publica anunțuri de angajare și colaborare.</b>
-            <p>Posturi de evaluator, colaborări pe termen lung sau colaboratori pe zone, în tab-ul „De la firme” din Colaborări, văzute direct de evaluatorii din zona potrivită.</p>
+            <p>Posturi de evaluator, stagiar sau inspector, angajare ori colaborare de durată, în fila „Angajare” din Colaborări: evaluatorii primesc alertele potrivite și aplică din cont, iar firma vede cererile pe etape.</p>
           </div>
           <div className="ldPanel ldSmallPanel ldDashed">
             <span className="ldEyebrow">PENTRU BIROURI DE EVALUARE · ÎN TESTARE</span>

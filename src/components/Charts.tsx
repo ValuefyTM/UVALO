@@ -46,7 +46,7 @@ export function EventLog({ rows, showOrg = true, showUser = true }: { rows: Even
                   <td className="mono">{fmtDate(e.at, true)}</td>
                   {showUser && <td>{e.user_name || e.email || "—"}</td>}
                   {showOrg && <td>{e.org_name || "—"}</td>}
-                  <td>{actionLabel(e.action)}</td>
+                  <td>{actionLabel(e.action, e.module)}</td>
                   <td className="mono">{e.target ?? ""}</td>
                 </tr>
               ))}

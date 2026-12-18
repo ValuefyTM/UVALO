@@ -289,4 +289,20 @@ export const ACTION_LABEL: Record<string, string> = {
   profile: "Profil Colaborări salvat", post: "Anunț publicat (Colaborări)", request: "Detalii cerute la un anunț", open_chat: "Conversație începută (Colaborări)",
   pick: "Coleg ales pentru lucrare", pick_open: "Hartă de alegere a parcelei deschisă", pick_parcel: "Parcelă aleasă pe hartă (amplasament)", no_plan: "Adresă fără plan cadastral (amplasament)", no_plan_county: "Județ fără planuri ales (localizator)", save: "Inspecție salvată", schedule: "Inspecție programată", simulate: "Inspecție simulată (test)", tpl_save: "Fișă de inspecție salvată", tpl_publish: "Fișă de inspecție publicată", tpl_duplicate: "Fișă de inspecție duplicată", pair_code: "Cod de conectare telefon", test_device: "Inspecții: mod test fără telefon", stereo_locate: "Localizare după Stereo 70 / CF (fără plan)", post_status: "Anunț arhivat / restaurat", collab_mode: "Mod Colaborări schimbat", collab_purge: "Date de test Colaborări șterse",
 };
-export const actionLabel = (a: string) => ACTION_LABEL[a] ?? a;
+/** Labels of one module, before the shared ones: the same key means something else in Colaborări and in Angajare (open_chat, slot, extend…). */
+const MODULE_ACTION_LABEL: Record<string, Record<string, string>> = {
+  colaborari: {
+    post_edit: "Anunț modificat (Colaborări)", post_delete: "Anunț șters (Colaborări)", refuse: "Cerere refuzată politicos (Colaborări)",
+    finish: "Lucrare marcată finalizată (Colaborări)", review: "Notă dată colegului (Colaborări)", extend: "Anunț prelungit (Colaborări)",
+    slot: "Oră propusă în chat (Colaborări)", accept_slot: "Oră acceptată în chat (Colaborări)", addr: "Adresă trimisă în chat (Colaborări)",
+    file: "Document trimis în chat (Colaborări)", launch_mail: "Email de lansare Colaborări trimis",
+  },
+  angajare: {
+    apply: "Cerere trimisă la un post", cv: "CV încărcat (Angajare)", publish: "Anunț de angajare publicat", edit: "Anunț de angajare modificat",
+    status: "Stare anunț de angajare schimbată", extend: "Anunț de angajare prelungit", open_chat: "Conversație deschisă cu un candidat",
+    stage: "Candidat mutat în altă etapă", reject: "Răspuns politicos trimis candidaților", hire: "Invitație în birou trimisă",
+    slot: "Interviu propus", accept_slot: "Interviu acceptat", withdraw: "Cerere retrasă (Angajare)", hire_answer: "Răspuns la invitația în birou",
+    alerts: "Alerte de posturi salvate", report: "Anunț de angajare raportat",
+  },
+};
+export const actionLabel = (a: string, module?: string) => (module ? MODULE_ACTION_LABEL[module]?.[a] : undefined) ?? ACTION_LABEL[a] ?? a;
